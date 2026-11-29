@@ -14,8 +14,7 @@
 /public/swe-worker*
 
 # env
-.env
-.env*.local
+.env*
 !.env.example
 
 # demo persistence
@@ -43,3 +42,4 @@ tsconfig.tsbuildinfo
 
 # supabase CLI local state
 supabase/.temp/
+
