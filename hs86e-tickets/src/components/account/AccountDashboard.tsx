@@ -62,9 +62,9 @@ export function AccountDashboard() {
       <header className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 backdrop-blur-md"><p className="text-xs font-semibold uppercase tracking-[.18em] text-gold">Account</p><h1 className="mt-1 font-display text-3xl text-ink">Welcome, {user.name}</h1><p className="mt-1 text-sm text-ink-muted">{user.email}</p></header>
       <WalletPanel />
       <AccountTicketStack />
-      {/* Ultra-clean left-aligned stack: underlined actions, no cards */}
-      <div className="flex flex-col items-start gap-1">
-        <PasswordResetSection email={user.email} />
+      {/* Ultra-clean side-by-side row: the only two account actions, left-aligned */}
+      <div className="flex flex-wrap items-center gap-x-8 gap-y-2">
+        <PasswordResetSection />
         <AccountInstallRow />
       </div>
       {logoutWarning && <p role="alert" className="text-sm text-danger-bright">{logoutWarning}</p>}
