@@ -57,9 +57,10 @@ export async function createFlutterwavePayment(input: {
 
 export function verifyFlutterwaveHash(headerHash: string | null) {
   const expected = getEnv().FLW_WEBHOOK_HASH;
-  if (!expected || !headerHash) return false;
-  const left = Buffer.from(headerHash);
-  const right = Buffer.from(expected);
+  const trimmed = headerHash?.trim() ?? null; // verif-hash may carry stray CR/LF/spaces
+  if (!expected || !trimmed) return false;
+  const left = Buffer.from(trimmed);
+  const right = Buffer.from(expected.trim());
   if (left.length !== right.length) return false;
   return timingSafeEqual(left, right);
 }
