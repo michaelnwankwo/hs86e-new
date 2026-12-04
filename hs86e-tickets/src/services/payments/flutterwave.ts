@@ -81,3 +81,39 @@ export async function verifyFlutterwaveTransaction(id: string | number) {
     meta?: { order_id?: string | number; order_key?: string };
   };
 }
+
+export async function initiateFlutterwaveTransfer(input: {
+  accountBank: string;
+  accountNumber: string;
+  amountNaira: number;
+  reference: string;
+  narration?: string;
+}) {
+  const secret = getEnv().FLW_SECRET_KEY;
+  if (!secret) throw new Error("FLW_SECRET_KEY is not configured");
+  const { data } = await axios.post(
+    `${FLW_API}/transfers`,
+    {
+      account_bank: input.accountBank,
+      account_number: input.accountNumber,
+      amount: input.amountNaira,
+      currency: "NGN",
+      reference: input.reference,
+      narration: input.narration ?? `HS86E wallet withdrawal ${input.reference}`,
+    },
+    {
+      headers: { Authorization: `Bearer ${secret}` },
+      timeout: 20_000,
+    },
+  );
+  if (data?.status !== "success") {
+    throw new Error(data?.message || "Flutterwave transfer failed");
+  }
+  return data.data as {
+    id: number;
+    reference: string;
+    status: string;
+    amount: number;
+    currency: string;
+  };
+}

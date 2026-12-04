@@ -68,7 +68,22 @@ export function AccountDashboard() {
         <AccountInstallRow />
       </div>
       {logoutWarning && <p role="alert" className="text-sm text-danger-bright">{logoutWarning}</p>}
-      <button type="button" onClick={() => void signOut()} className="min-h-11 w-full rounded-xl border border-gold/20 px-4 text-sm text-ink-muted transition-colors hover:border-gold/40 hover:text-ink sm:w-auto">Sign out</button>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" onClick={() => void signOut()} className="min-h-11 w-full rounded-xl border border-gold/20 px-4 text-sm text-ink-muted transition-colors hover:border-gold/40 hover:text-ink sm:w-auto">Sign out</button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!window.confirm("Delete your account and sign out? This cannot be undone.")) return;
+            setLeaving(true);
+            void fetch("/api/account/delete", { method: "POST" }).finally(() => {
+              window.location.assign("/events");
+            });
+          }}
+          className="min-h-11 w-full rounded-xl border border-red-500/30 px-4 text-sm text-red-500 transition-colors hover:border-red-500/50 hover:text-red-400 sm:w-auto"
+        >
+          Delete account
+        </button>
+      </div>
     </section>
   );
 }
