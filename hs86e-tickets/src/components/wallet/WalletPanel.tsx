@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { Loader2, Wallet } from "lucide-react";
 import { formatMoney } from "@/lib/utils";
 import { DepositModal, WithdrawModal, DepositReturnBanner } from "@/components/wallet/WalletModals";
+import { depositsPausedUI } from "@/lib/deposit-ui";
 
 type BalanceResponse = {
   walletEnabled: boolean;
@@ -20,6 +21,7 @@ function WalletPanelInner() {
   const [balance, setBalance] = useState<BalanceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState<"deposit" | "withdraw" | null>(null);
+  const depositsPaused = depositsPausedUI();
 
   const refresh = useCallback(async () => {
     try {
@@ -68,9 +70,14 @@ function WalletPanelInner() {
         <p className="my-3 text-3xl font-bold text-ink">{formatMoney(available / 100, balance.currency ?? "NGN")}</p>
         {pending > 0 && <p className="-mt-2 mb-2 text-xs text-ink-muted">{formatMoney(pending / 100, "NGN")} held for pending withdrawals</p>}
         {frozen && <p role="status" className="mb-2 rounded-lg border border-gold/30 px-3 py-2 text-xs text-gold">Wallet is temporarily frozen for maintenance. Money moves are paused; balances are safe.</p>}
+        {depositsPaused && <p role="status" className="mb-2 rounded-lg border border-gold/20 px-3 py-2 text-xs text-ink-muted">Top-ups are temporarily paused while we reconcile deposits. Balances and history are safe; withdrawals are unaffected.</p>}
         <div className="flex gap-3">
-          <button type="button" disabled={frozen} onClick={() => setModal("deposit")}
-            className="min-h-11 flex-1 rounded-xl bg-gold px-3 font-semibold text-[#111111] transition-opacity disabled:opacity-40">Add money</button>
+          {depositsPaused ? (
+            <button type="button" disabled aria-label="Deposits temporarily paused" className="min-h-11 flex-1 cursor-not-allowed rounded-xl border border-gold/20 px-3 text-[13px] font-medium text-ink-muted">Deposits paused</button>
+          ) : (
+            <button type="button" disabled={frozen} onClick={() => setModal("deposit")}
+              className="min-h-11 flex-1 rounded-xl bg-gold px-3 font-semibold text-[#111111] transition-opacity disabled:opacity-40">Add money</button>
+          )}
           <button type="button" disabled={frozen} onClick={() => setModal("withdraw")}
             className="min-h-11 flex-1 rounded-xl border border-gold/30 px-3 font-semibold text-gold transition-colors hover:bg-gold/10 disabled:opacity-40">Withdraw</button>
         </div>

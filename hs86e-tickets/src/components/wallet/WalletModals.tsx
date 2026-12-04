@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ShieldCheck, X } from "lucide-react";
 import { formatMoney } from "@/lib/utils";
+import { depositsPausedUI } from "@/lib/deposit-ui";
 
 export const QUICK_AMOUNTS = [100_000, 500_000, 1_000_000, 2_500_000]; // kobo
 
@@ -174,12 +175,30 @@ export function DepositReturnBanner({ onConfirmed }: { onConfirmed?: () => void 
   const params = useSearchParams();
   const [state, setState] = useState<"idle" | "pending" | "completed" | "expired" | "failed">("idle");
   const ref = params.get("ref");
+  const txId = params.get("transaction_id"); // FLW appends transaction_id/tx_ref/status to the redirect
   const isReturn = params.get("wallet") === "deposit" && ref;
+  const paused = depositsPausedUI();
+  const verifyFired = useRef(false);
 
   useEffect(() => {
+    if (paused) return; // build-time pause: no polling while reconciling
     if (!isReturn || !ref) return;
     let cancelled = false;
     let attempts = 0;
+
+    // Fire-and-forget settle fallback, ONCE per mount, only when FLW handed us
+    // a transaction id in the redirect URL. Server-side re-verification against
+    // Flutterwave runs there; query params prove nothing by themselves.
+    if (txId && !verifyFired.current) {
+      verifyFired.current = true;
+      fetch(`/api/wallet/deposits/${encodeURIComponent(ref)}/verify`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ transactionId: txId }),
+        cache: "no-store",
+      }).catch(() => { /* webhook stays the primary path */ });
+    }
+
     setState("pending");
     const timer = setInterval(async () => {
       attempts += 1;
@@ -193,8 +212,12 @@ export function DepositReturnBanner({ onConfirmed }: { onConfirmed?: () => void 
       } catch { /* keep polling */ }
     }, 3000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [isReturn, ref, onConfirmed]);
+  }, [paused, isReturn, ref, txId, onConfirmed]);
 
+  if (paused) {
+    if (!isReturn || !ref) return null;
+    return <p role="status" className="mb-4 rounded-xl border border-gold/20 px-4 py-3 text-sm text-ink-muted">Deposits are temporarily paused while we reconcile. If you completed a payment, keep reference <code className="font-mono text-gold">{ref}</code> - settlement is manual for now; your payment is safe.</p>;
+  }
   if (!isReturn) return null;
   const copy = {
     idle: "",

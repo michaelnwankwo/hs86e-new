@@ -6,6 +6,7 @@ import { formatMoney } from "@/lib/utils";
 import { DepositModal, WithdrawModal, DepositReturnBanner } from "@/components/wallet/WalletModals";
 import { WalletHistory } from "@/components/wallet/WalletHistory";
 import { InstallAppCard } from "@/components/pwa/InstallAppCard";
+import { depositsPausedUI } from "@/lib/deposit-ui";
 
 type BalanceResponse = {
   walletEnabled: boolean;
@@ -21,6 +22,7 @@ function WalletScreenInner() {
   const [balance, setBalance] = useState<BalanceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState<"deposit" | "withdraw" | null>(null);
+  const depositsPaused = depositsPausedUI();
 
   const refresh = useCallback(async () => {
     try {
@@ -62,9 +64,14 @@ function WalletScreenInner() {
               <p className="mt-2 font-display text-4xl text-ink sm:text-5xl">{formatMoney(available / 100, balance?.currency ?? "NGN")}</p>
               {pending > 0 && <p className="mt-1 text-xs text-ink-muted">{formatMoney(pending / 100, "NGN")} held for pending withdrawals</p>}
               {frozen && <p role="status" className="mt-3 rounded-lg border border-gold/30 px-3 py-2 text-xs text-gold">Wallet is frozen for maintenance. Balances are safe; money moves are paused.</p>}
+              {depositsPaused && <p role="status" className="mt-3 rounded-lg border border-gold/20 px-3 py-2 text-xs text-ink-muted">Top-ups are temporarily paused while we reconcile deposits. Balances and history are safe; withdrawals are unaffected.</p>}
               <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-                <button type="button" disabled={frozen} onClick={() => setModal("deposit")}
-                  className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-gold px-4 font-semibold text-[#111111] transition-opacity disabled:opacity-40"><ArrowDownLeft className="h-5 w-5" aria-hidden /> Add money</button>
+                {depositsPaused ? (
+                  <button type="button" disabled aria-label="Deposits temporarily paused" className="flex min-h-12 flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-xl border border-gold/20 px-4 font-medium text-ink-muted">Deposits paused</button>
+                ) : (
+                  <button type="button" disabled={frozen} onClick={() => setModal("deposit")}
+                    className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-gold px-4 font-semibold text-[#111111] transition-opacity disabled:opacity-40"><ArrowDownLeft className="h-5 w-5" aria-hidden /> Add money</button>
+                )}
                 <button type="button" disabled={frozen} onClick={() => setModal("withdraw")}
                   className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl border border-gold/30 px-4 font-semibold text-gold transition-colors hover:bg-gold/10 disabled:opacity-40"><ArrowUpRight className="h-5 w-5" aria-hidden /> Withdraw</button>
               </div>

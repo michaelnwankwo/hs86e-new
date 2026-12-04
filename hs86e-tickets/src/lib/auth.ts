@@ -63,9 +63,24 @@ export function staffCookieOptions() {
 
 export async function verifyStaffPin(pin: string) {
   const env = getEnvSafe();
+  // Step 1: Preferred: bcrypt hash when configured. A stale/misconfigured hash must
+  //    NEVER shadow a correct plain shared PIN - so fall through on mismatch.
   if (env.SCAN_STAFF_PIN_HASH) {
-    return bcrypt.compare(pin, env.SCAN_STAFF_PIN_HASH);
+    try {
+      if (await bcrypt.compare(pin, env.SCAN_STAFF_PIN_HASH)) return true;
+      if (env.SCAN_STAFF_PIN) {
+        console.warn(
+          "[hs86e] scan auth: PIN hash did not match; falling back to the plain shared PIN (consider removing SCAN_STAFF_PIN_HASH or syncing both).",
+        );
+      }
+    } catch {
+      // misconfigured hash (not a valid bcrypt string) - fail through to the plain check
+      if (env.SCAN_STAFF_PIN) {
+        console.warn("[hs86e] scan auth: stored SCAN_STAFF_PIN_HASH is not a valid bcrypt hash; falling back to plain PIN.");
+      }
+    }
   }
+  // Step 2: Plain shared PIN (also reached when only the hash is set but failed, only when both exist).
   if (env.SCAN_STAFF_PIN) {
     const a = Buffer.from(pin);
     const b = Buffer.from(env.SCAN_STAFF_PIN);
@@ -74,7 +89,7 @@ export async function verifyStaffPin(pin: string) {
       await bcrypt.compare(pin, "$2b$10$abcdefghijklmnopqrstuvabcdefghijklmnopqrstuvabcd");
       return false;
     }
-        return timingSafeEqual(a, b);
+    return timingSafeEqual(a, b);
   }
   return false;
 }
