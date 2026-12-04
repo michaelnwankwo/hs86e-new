@@ -83,8 +83,8 @@ function MySubmissions({ items }: { items: Submission[] }) {
                 <p className="truncate text-sm font-semibold text-ink">{s.title}</p>
                 <p className="mt-0.5 text-[11px] text-ink-muted">
                   {new Date(s.starts_at).toLocaleDateString("en-NG", { dateStyle: "medium" })}
-                  {s.category ? ` · ${s.category}` : ""}
-                  {s.fee_ref ? <> · <span className="font-mono text-gold/80">{s.fee_ref}</span></> : null}
+                  {s.category ? ` Â· ${s.category}` : ""}
+                  {s.fee_ref ? <> Â· <span className="font-mono text-gold/80">{s.fee_ref}</span></> : null}
                 </p>
               </div>
               <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${pill.cls}`}>
@@ -111,6 +111,25 @@ export function CreateEventScreen() {
   const [venueAddress, setVenueAddress] = useState("");
   const [city, setCity] = useState("");
   const [description, setDescription] = useState("");
+  const [flyerUrl, setFlyerUrl] = useState<string | null>(null);
+  const [galleryUrls, setGalleryUrls] = useState<string[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+
+  async function uploadEventImage(file: File): Promise<string | null> {
+    setUploadingMedia(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/create-event/upload", { method: "POST", body: fd });
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) return null;
+      return data.url;
+    } catch {
+      return null;
+    } finally {
+      setUploadingMedia(false);
+    }
+  }
   const [tiers, setTiers] = useState<TicketTier[]>([newTier()]);
 
   const [submitting, setSubmitting] = useState(false);
@@ -148,7 +167,7 @@ export function CreateEventScreen() {
       if (typeof d.city === "string") setCity(d.city);
       if (typeof d.description === "string") setDescription(d.description);
       if (Array.isArray(d.tiers) && d.tiers.length > 0) setTiers(d.tiers);
-    } catch { /* corrupt draft — start fresh */ }
+    } catch { /* corrupt draft â€” start fresh */ }
   }, []);
 
   // Persist draft
@@ -183,6 +202,8 @@ export function CreateEventScreen() {
       title: title.trim(),
       category: category || null,
       description: description.trim(),
+          flyerUrl,
+          galleryUrls,
       venueName: venueName.trim() || null,
       venueAddress: venueAddress.trim() || null,
       city: city.trim() || null,
@@ -232,7 +253,7 @@ export function CreateEventScreen() {
             Your publishing fee of <span className="font-semibold text-ink">{formatMoney(result.feeMinor / 100, "NGN")}</span> was collected.
             Reference <span className="font-mono text-gold">{result.ref}</span>.
           </p>
-          <p className="mt-3 text-sm text-ink-muted">Our team reviews every event before it goes live. Expect a decision before your event date — you will be notified by email once it is approved and listed.</p>
+          <p className="mt-3 text-sm text-ink-muted">Our team reviews every event before it goes live. Expect a decision before your event date â€” you will be notified by email once it is approved and listed.</p>
           <div className="mt-6 grid gap-3 sm:grid-cols-3">
             <Link href="/events" className="min-h-12 rounded-xl border border-gold/30 px-3 py-3 text-sm font-semibold text-gold transition-colors hover:bg-gold/10">Browse events</Link>
             <Link href="/wallet" className="min-h-12 rounded-xl border border-gold/30 px-3 py-3 text-sm font-semibold text-gold transition-colors hover:bg-gold/10">View wallet</Link>
@@ -249,7 +270,7 @@ export function CreateEventScreen() {
       <header className={walletCardCls}>
         <p className="text-xs font-semibold uppercase tracking-[.22em] text-gold">Create an event</p>
         <h1 className="mt-1 font-display text-3xl text-ink sm:text-4xl">Bring the night to life.</h1>
-        <p className="mt-2 text-sm text-ink-muted">Build your listing in four steps. A one-off publishing fee keeps /events premium — collected from your wallet at submission, reviewed by our team, then listed.</p>
+        <p className="mt-2 text-sm text-ink-muted">Build your listing in four steps. A one-off publishing fee keeps /events premium â€” collected from your wallet at submission, reviewed by our team, then listed.</p>
         <div className="mt-4"><Stepper step={step} /></div>
       </header>
 
@@ -310,9 +331,64 @@ export function CreateEventScreen() {
 
           {step === 2 && (
             <div className="space-y-4">
+              <div className="space-y-4 rounded-xl border border-gold/15 bg-surface/40 p-4">
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-[.16em] text-gold">
+                    Event Flyer / Cover Image
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={uploadingMedia}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void uploadEventImage(file).then((u) => { if (u) setFlyerUrl(u); });
+                    }}
+                    className="mt-2 block w-full text-xs text-ink-muted file:mr-3 file:rounded-lg file:border-0 file:bg-gold file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-surface"
+                  />
+                  {flyerUrl && (
+                    <img src={flyerUrl} alt="Event flyer preview" className="mt-2 h-28 w-28 rounded-lg object-cover border border-gold/20" />
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-[.16em] text-gold">
+                    Gallery Images (optional, up to 4)
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    disabled={uploadingMedia || galleryUrls.length >= 4}
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files ?? []).slice(0, 4 - galleryUrls.length);
+                      void Promise.all(files.map((f) => uploadEventImage(f))).then((urls) => {
+                        const valid = urls.filter((u): u is string => Boolean(u));
+                        if (valid.length) setGalleryUrls((prev) => [...prev, ...valid].slice(0, 4));
+                      });
+                    }}
+                    className="mt-2 block w-full text-xs text-ink-muted file:mr-3 file:rounded-lg file:border-0 file:bg-surface-raised file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-ink"
+                  />
+                  {galleryUrls.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {galleryUrls.map((u, idx) => (
+                        <div key={u} className="relative">
+                          <img src={u} alt={`Gallery ${idx + 1}`} className="h-16 w-16 rounded-lg object-cover border border-gold/20" />
+                          <button
+                            type="button"
+                            onClick={() => setGalleryUrls((prev) => prev.filter((item) => item !== u))}
+                            className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
               <div>
                 <label className={labelCls} htmlFor="ev-description"><AlignLeft className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden />What should guests expect? *</label>
-                <textarea id="ev-description" rows={7} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Line-up, dress code, age policy, entry rules, what is included…" className={inputCls} maxLength={4000} autoFocus />
+                <textarea id="ev-description" rows={7} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Line-up, dress code, age policy, entry rules, what is includedâ€¦" className={inputCls} maxLength={4000} autoFocus />
                 <p className={`mt-2 text-xs ${description.trim().length >= 20 ? "text-ink-dim" : "text-amber-bright"}`}>
                   {description.trim().length}/20 characters minimum
                 </p>
@@ -331,12 +407,12 @@ export function CreateEventScreen() {
                     <input id={`tier-name-${tier.id}`} type="text" value={tier.name} onChange={(e) => setTier(tier.id, { name: e.target.value })} placeholder="Early Bird" className={inputCls} maxLength={60} />
                   </div>
                   <div>
-                    <label className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted" htmlFor={`tier-price-${tier.id}`}>Price ₦</label>
+                    <label className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted" htmlFor={`tier-price-${tier.id}`}>Price â‚¦</label>
                     <input id={`tier-price-${tier.id}`} type="text" inputMode="decimal" value={tier.price} onChange={(e) => setTier(tier.id, { price: e.target.value })} placeholder="0 = Free" className={inputCls} />
                   </div>
                   <div>
                     <label className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted" htmlFor={`tier-qty-${tier.id}`}>Qty</label>
-                    <input id={`tier-qty-${tier.id}`} type="text" inputMode="numeric" value={tier.quantity} onChange={(e) => setTier(tier.id, { quantity: e.target.value.replace(/\D/g, "") })} placeholder="∞" className={inputCls} />
+                    <input id={`tier-qty-${tier.id}`} type="text" inputMode="numeric" value={tier.quantity} onChange={(e) => setTier(tier.id, { quantity: e.target.value.replace(/\D/g, "") })} placeholder="âˆž" className={inputCls} />
                   </div>
                   <button type="button" onClick={() => removeTier(tier.id)} disabled={tiers.length === 1} aria-label="Remove tier"
                     className="flex h-12 items-center justify-center rounded-xl border border-gold/15 text-ink-muted transition-colors hover:text-danger-bright disabled:opacity-30">
@@ -358,11 +434,11 @@ export function CreateEventScreen() {
               <p className={labelCls}>Review your event</p>
               <dl className="divide-y divide-gold/10 rounded-xl border border-gold/15">
                 {[
-                  ["Title", title.trim() || "—"],
-                  ["Category", category || "—"],
-                  ["When", startAt ? new Date(startAt).toLocaleString("en-NG", { dateStyle: "full", timeStyle: "short" }) : "—"],
-                  ["Where", [venueName.trim(), venueAddress.trim(), city.trim()].filter(Boolean).join(" · ") || "Venue to be confirmed"],
-                  ["Tickets", tiers.map((t) => `${t.name.trim() || "Tier"} — ${(Number(t.price.replace(/[^\d.]/g, "")) || 0) === 0 ? "Free" : formatMoney(Number(t.price.replace(/[^\d.]/g, "")) || 0, "NGN")}${t.quantity.trim() ? ` ×${t.quantity}` : ""}`).join(" · ")],
+                  ["Title", title.trim() || "â€”"],
+                  ["Category", category || "â€”"],
+                  ["When", startAt ? new Date(startAt).toLocaleString("en-NG", { dateStyle: "full", timeStyle: "short" }) : "â€”"],
+                  ["Where", [venueName.trim(), venueAddress.trim(), city.trim()].filter(Boolean).join(" Â· ") || "Venue to be confirmed"],
+                  ["Tickets", tiers.map((t) => `${t.name.trim() || "Tier"} â€” ${(Number(t.price.replace(/[^\d.]/g, "")) || 0) === 0 ? "Free" : formatMoney(Number(t.price.replace(/[^\d.]/g, "")) || 0, "NGN")}${t.quantity.trim() ? ` Ã—${t.quantity}` : ""}`).join(" Â· ")],
                 ].map(([k, v]) => (
                   <div key={k as string} className="grid grid-cols-[5.5rem_1fr] gap-3 px-4 py-3 sm:grid-cols-[7rem_1fr]">
                     <dt className="text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-dim">{k as string}</dt>
@@ -373,7 +449,7 @@ export function CreateEventScreen() {
               <div className="rounded-xl border border-gold/25 bg-gold/5 p-4">
                 <div className="flex items-center justify-between gap-3">
                   <span className="flex items-center gap-2 text-sm font-semibold text-gold"><Wallet className="h-4 w-4" aria-hidden />Publishing fee</span>
-                  <span className="text-lg font-bold text-ink">{cfg ? formatMoney(feeMinor / 100, "NGN") : "…"}</span>
+                  <span className="text-lg font-bold text-ink">{cfg ? formatMoney(feeMinor / 100, "NGN") : "â€¦"}</span>
                 </div>
                 <p className="mt-1 text-xs text-ink-muted">One-off, non-refundable once submitted. Paid from your HS86E wallet balance; the event lists only after our review team approves it.</p>
               </div>
@@ -404,7 +480,7 @@ export function CreateEventScreen() {
             ) : (
               <button type="button" disabled={submitting || frozen || insufficient !== null} onClick={() => void submit()}
                 className="flex min-h-12 items-center gap-2 rounded-xl bg-gold px-5 text-sm font-semibold text-[#111111] transition-opacity disabled:opacity-40">
-                {submitting ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Submitting…</> : <>Pay {cfg ? formatMoney(feeMinor / 100, "NGN") : ""} &amp; submit</>}
+                {submitting ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Submittingâ€¦</> : <>Pay {cfg ? formatMoney(feeMinor / 100, "NGN") : ""} &amp; submit</>}
               </button>
             )}
           </div>
