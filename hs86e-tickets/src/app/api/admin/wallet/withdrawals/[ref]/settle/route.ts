@@ -1,6 +1,5 @@
 import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
-import { requireAccountSession } from "@/lib/account-session";
 import { settleWithdrawal, supabaseAdmin } from "@/lib/wallet/store";
 import { initiateFlutterwaveTransfer } from "@/services/payments/flutterwave";
 
@@ -17,8 +16,6 @@ export async function POST(
   req: Request,
   context: { params: Promise<{ ref: string }> },
 ) {
-  const auth = await requireAccountSession();
-  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   const pin = req.headers.get("x-admin-pin") ?? "";
   if (!(await verifyAdminPin(pin))) {
     return NextResponse.json({ error: "Invalid admin PIN" }, { status: 403 });

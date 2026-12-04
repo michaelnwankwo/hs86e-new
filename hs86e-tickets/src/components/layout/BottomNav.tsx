@@ -6,7 +6,7 @@ import { CalendarDays, Gamepad2, Plus, Wallet, UserRound } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * Floating curved bottom navigation — Games · Events · CREATE (elevated center) · Wallet · Account.
+ * Floating curved bottom navigation Ã¢â‚¬â€ Games Ã‚Â· Events Ã‚Â· CREATE (elevated center) Ã‚Â· Wallet Ã‚Â· Account.
  * The elevated center pill opens the event creation flow. Gold = brand standard (#D4AF37 family).
  */
 const items = [
@@ -36,6 +36,7 @@ function isActive(pathname: string, href: string): boolean {
 
 export function BottomNav() {
   const pathname = usePathname();
+  if (pathname?.startsWith("/admin")) return null;
   return (
     <nav
       aria-label="Primary"

@@ -1,6 +1,5 @@
 import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
-import { requireAccountSession } from "@/lib/account-session";
 import { supabaseAdmin } from "@/lib/wallet/store";
 
 function verifyAdminPin(pin: string): boolean {
@@ -16,8 +15,6 @@ export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
-  const auth = await requireAccountSession();
-  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   const pin = req.headers.get("x-admin-pin") ?? "";
   if (!verifyAdminPin(pin)) return NextResponse.json({ error: "Invalid admin PIN" }, { status: 403 });
 

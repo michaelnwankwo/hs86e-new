@@ -23,6 +23,8 @@ const BodySchema = z.object({
   city: z.string().trim().max(80).optional().nullable(),
   startsAt: z.string().datetime({ offset: true }),
   endsAt: z.string().datetime({ offset: true }).optional().nullable(),
+  flyerUrl: z.string().url().optional().nullable(),
+  galleryUrls: z.array(z.string().url()).max(4).optional(),
   tickets: z.array(TicketSchema).min(1, "Add at least one ticket tier").max(10),
 });
 
@@ -43,7 +45,7 @@ export async function GET() {
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (err) {
-    // Supabase may not be migrated yet — serve a calm 200 so /create renders
+    // Supabase may not be migrated yet â€” serve a calm 200 so /create renders
     // its "launching soon"/preview state instead of an error.
     console.error("[hs86e] create-event submissions failed:", err);
     return NextResponse.json({ walletEnabled: false, feeMinor: createPublishFeeMinor(), currency: "NGN", submissions: [] });
