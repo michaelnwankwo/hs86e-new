@@ -36,7 +36,7 @@ export default function AdminWithdrawalsPage() {
     setError(null);
     try {
       const res = await fetch("/api/admin/wallet/withdrawals", {
-        headers: { "x-staff-pin": staffPin },
+        headers: { "x-admin-pin": staffPin },
       });
       const data = (await res.json()) as { withdrawals?: WithdrawalRow[]; error?: string };
       if (!res.ok) {
@@ -68,7 +68,7 @@ export default function AdminWithdrawalsPage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-staff-pin": pin.trim(),
+          "x-admin-pin": pin.trim(),
         },
         body: JSON.stringify({ action }),
       });
@@ -99,12 +99,12 @@ export default function AdminWithdrawalsPage() {
       {!unlocked ? (
         <form onSubmit={(e) => void handleUnlock(e)} className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 space-y-4">
           <label className="block text-sm text-ink-muted">
-            Staff PIN
+            Admin PIN
             <input
               type="password"
               value={pin}
               onChange={(e) => setPin(e.target.value)}
-              placeholder="Enter staff PIN"
+              placeholder="Enter Admin PIN"
               className="mt-2 w-full rounded-xl border border-gold/20 bg-surface px-3 py-2.5 text-sm text-ink focus:border-gold/50 focus:outline-none"
             />
           </label>

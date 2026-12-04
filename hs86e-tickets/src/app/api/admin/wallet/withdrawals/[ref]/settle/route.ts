@@ -1,8 +1,17 @@
+import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
-import { verifyStaffPin } from "@/lib/auth";
 import { requireAccountSession } from "@/lib/account-session";
 import { settleWithdrawal, supabaseAdmin } from "@/lib/wallet/store";
 import { initiateFlutterwaveTransfer } from "@/services/payments/flutterwave";
+
+function verifyAdminPin(pin: string): boolean {
+  const expected = process.env.ADMIN_WITHDRAWAL_PIN?.trim() ?? "";
+  const actual = pin.trim();
+  if (!expected || !actual) return false;
+  const a = Buffer.from(actual);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 export async function POST(
   req: Request,
@@ -10,9 +19,9 @@ export async function POST(
 ) {
   const auth = await requireAccountSession();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const pin = req.headers.get("x-staff-pin") ?? "";
-  if (!(await verifyStaffPin(pin))) {
-    return NextResponse.json({ error: "Invalid staff PIN" }, { status: 403 });
+  const pin = req.headers.get("x-admin-pin") ?? "";
+  if (!verifyAdminPin(pin)) {
+    return NextResponse.json({ error: "Invalid admin PIN" }, { status: 403 });
   }
   const { ref } = await context.params;
   if (!ref) {

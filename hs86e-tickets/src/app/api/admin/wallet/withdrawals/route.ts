@@ -1,16 +1,23 @@
-﻿import { NextResponse } from "next/server";
-import { verifyStaffPin } from "@/lib/auth";
+import { timingSafeEqual } from "crypto";
+import { NextResponse } from "next/server";
 import { requireAccountSession } from "@/lib/account-session";
 import { supabaseAdmin } from "@/lib/wallet/store";
 
+function verifyAdminPin(pin: string): boolean {
+  const expected = process.env.ADMIN_WITHDRAWAL_PIN?.trim() ?? "";
+  const actual = pin.trim();
+  if (!expected || !actual) return false;
+  const a = Buffer.from(actual);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export async function GET(req: Request) {
-  const session = await requireAccountSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  const pin = req.headers.get("x-staff-pin") ?? "";
-  if (!(await verifyStaffPin(pin))) {
-    return NextResponse.json({ error: "Invalid staff PIN" }, { status: 403 });
+  const auth = await requireAccountSession();
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  const pin = req.headers.get("x-admin-pin") ?? "";
+  if (!verifyAdminPin(pin)) {
+    return NextResponse.json({ error: "Invalid admin PIN" }, { status: 403 });
   }
   const db = supabaseAdmin();
   if (!db) {
@@ -18,7 +25,7 @@ export async function GET(req: Request) {
   }
   const { data, error } = await db
     .from("withdrawal_requests")
-    .select("id, user_id, ref, amount_minor, fee_minor, net_minor, bank_code, bank_name, account_number, account_name, status, created_at, settled_at")
+    .select("id, wallet_id, ref, amount_minor, fee_minor, net_minor, bank_code, bank_name, account_number, account_name, status, created_at, settled_at")
     .order("created_at", { ascending: false })
     .limit(50);
   if (error) {
