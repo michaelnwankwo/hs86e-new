@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import type { EventProduct, PaymentGateway } from "@/lib/types";
 import { formatMoney } from "@/lib/utils";
@@ -14,7 +14,7 @@ const schema = z.object({
   phone: z.string().trim().min(7, "Enter a phone number"),
   quantity: z.coerce.number().int().min(1).max(10),
   variationId: z.string().min(1),
-  gateway: z.enum(["stripe", "flutterwave"]),
+  gateway: z.enum(["stripe", "flutterwave", "wallet"]),
 });
 
 export function BuyTicketForm({ event }: { event: EventProduct }) {
@@ -24,6 +24,27 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [gateway, setGateway] = useState<PaymentGateway>("flutterwave");
+  const [walletBalanceMinor, setWalletBalanceMinor] = useState<number | null>(null);
+  const [walletChecked, setWalletChecked] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/wallet")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { wallet?: { availableMinor?: number } } | null) => {
+        if (!active) return;
+        if (typeof data?.wallet?.availableMinor === "number") {
+          setWalletBalanceMinor(data.wallet.availableMinor);
+        }
+        setWalletChecked(true);
+      })
+      .catch(() => {
+        if (active) setWalletChecked(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -179,16 +200,52 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
             <span className="mt-1 block text-[10px] uppercase tracking-wider">Cards</span>
           </button>
         </div>
+        <button
+          type="button"
+          onClick={() => setGateway("wallet")}
+          className={`mt-2 w-full rounded-xl border px-4 py-3 text-left text-sm transition-colors ${
+            gateway === "wallet"
+              ? "border-gold-champagne bg-gold/10 text-gold"
+              : "border-gold/20 text-ink-muted hover:border-gold/40"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">Wallet Balance</span>
+            <span className="text-xs uppercase tracking-wider">
+              {!walletChecked
+                ? "Checking..."
+                : walletBalanceMinor === null
+                  ? "Sign in required"
+                  : formatMoney(walletBalanceMinor / 100, "NGN")}
+            </span>
+          </div>
+          <span className="mt-1 block text-[10px] uppercase tracking-wider text-ink-dim">
+            {walletBalanceMinor !== null && walletBalanceMinor < Math.round(total * 100)
+              ? "Insufficient balance — top up in Wallet"
+              : "Instant ticket issuance · No redirect"}
+          </span>
+        </button>
       </div>
 
       {error ? <StatusBanner tone="danger">{error}</StatusBanner> : null}
 
-      <Button type="submit" variant="primary" block disabled={busy}>
+      <Button
+        type="submit"
+        variant="primary"
+        block
+        disabled={
+          busy ||
+          (gateway === "wallet" &&
+            (walletBalanceMinor === null || walletBalanceMinor < Math.round(total * 100)))
+        }
+      >
         {busy
           ? "Opening checkout…"
           : total === 0
             ? "GET TICKETS"
-            : `Pay ${formatMoney(total, event.currency)}`}
+            : gateway === "wallet"
+              ? `Pay ${formatMoney(total, event.currency)} from Wallet`
+              : `Pay ${formatMoney(total, event.currency)}`}
       </Button>
       <p className="text-center text-[11px] text-ink-dim">
         Guest checkout. Your Ticket ID and Order ID are sent to the email used at checkout. Payment is confirmed by webhook — never on redirect.

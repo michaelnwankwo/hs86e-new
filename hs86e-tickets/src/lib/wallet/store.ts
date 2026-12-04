@@ -243,3 +243,20 @@ export async function listEventSubmissions(userId: number, limit = 10) {
   if (error) throw new Error(`event_submissions_list failed: ${error.message}`);
   return (data ?? []) as EventSubmissionRow[];
 }
+
+export async function debitWalletForOrder(input: {
+  userId: number;
+  amountMinor: number;
+  orderRef: string;
+  description: string;
+}) {
+  return rpc<{ ok: boolean; duplicate?: boolean; error?: string; availableMinor?: number }>(
+    "hs86e_debit_wallet_for_order",
+    {
+      p_user_id: input.userId,
+      p_amount_minor: input.amountMinor,
+      p_order_ref: input.orderRef,
+      p_description: input.description,
+    },
+  );
+}

@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { CHECKOUT_RATE_MAX, CHECKOUT_RATE_WINDOW_MS } from "@/lib/constants";
-import { appUrl, hasFlutterwave, hasStripe, hasWooCommerce, isDemoMode } from "@/lib/env";
+import { appUrl, hasFlutterwave, hasStripe, hasWooCommerce, isDemoMode, walletEnabled, walletFrozen } from "@/lib/env";
+import { requireAccountSession, sessionUserId } from "@/lib/account-session";
+import { debitWalletForOrder } from "@/lib/wallet/store";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
 import { getEvent } from "@/services/catalog";
 import { createDemoOrder } from "@/services/demo/store";
@@ -17,7 +19,7 @@ const bodySchema = z.object({
   name: z.string().trim().min(2).max(80),
   email: z.string().trim().email(),
   phone: z.string().trim().min(7).max(24),
-  gateway: z.enum(["stripe", "flutterwave"]),
+  gateway: z.enum(["stripe", "flutterwave", "wallet"]),
 });
 
 export async function POST(request: Request) {
@@ -115,6 +117,42 @@ async function handleCheckout(request: Request) {
       orderId: order.id,
       orderKey: order.orderKey,
       gateway: input.gateway,
+      redirectUrl: `${appUrl()}/checkout/success?order=${order.id}&key=${order.orderKey}`,
+    });
+  }
+
+  if (input.gateway === "wallet") {
+    if (!walletEnabled() || walletFrozen()) {
+      return NextResponse.json({ error: "Wallet payments are currently unavailable." }, { status: 503 });
+    }
+    if (event.currency !== "NGN") {
+      return NextResponse.json({ error: "Wallet balance can only be used for NGN events." }, { status: 400 });
+    }
+    const auth = await requireAccountSession();
+    if (!auth.ok) {
+      return NextResponse.json({ error: "Sign in to pay with your wallet balance." }, { status: 401 });
+    }
+    const userId = sessionUserId(auth.session);
+    if (!userId) {
+      return NextResponse.json({ error: "Invalid account session." }, { status: 401 });
+    }
+    const amountMinor = Math.round(amount * 100);
+    const debit = await debitWalletForOrder({
+      userId,
+      amountMinor,
+      orderRef: `WLT-ORD-${order.id}`,
+      description,
+    });
+    if (!debit.ok) {
+      const msg = debit.error === "insufficient_balance" ? "Insufficient wallet balance." : "Wallet payment failed.";
+      return NextResponse.json({ error: msg }, { status: 400 });
+    }
+    await completeOrder(order.id, `wallet:${order.id}`);
+    await ensureIssuedTickets(order.id);
+    return NextResponse.json({
+      orderId: order.id,
+      orderKey: order.orderKey,
+      gateway: "wallet",
       redirectUrl: `${appUrl()}/checkout/success?order=${order.id}&key=${order.orderKey}`,
     });
   }
