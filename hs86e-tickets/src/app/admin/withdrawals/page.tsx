@@ -4,8 +4,8 @@ import { useCallback, useState } from "react";
 
 interface WithdrawalRow {
   id: string;
-  user_id: number;
-  ref: string;
+  wallet_id: string;
+  public_id: string;
   amount_minor: number;
   fee_minor: number;
   net_minor: number;
@@ -15,7 +15,7 @@ interface WithdrawalRow {
   account_name: string;
   status: string;
   created_at: string;
-  settled_at: string | null;
+  updated_at: string;
 }
 
 function formatNaira(minor: number): string {
@@ -31,12 +31,12 @@ export default function AdminWithdrawalsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadWithdrawals = useCallback(async (staffPin: string) => {
+  const loadWithdrawals = useCallback(async (adminPin: string) => {
     setLoading(true);
     setError(null);
     try {
       const res = await fetch("/api/admin/wallet/withdrawals", {
-        headers: { "x-admin-pin": staffPin },
+        headers: { "x-admin-pin": adminPin },
       });
       const data = (await res.json()) as { withdrawals?: WithdrawalRow[]; error?: string };
       if (!res.ok) {
@@ -86,6 +86,8 @@ export default function AdminWithdrawalsPage() {
     }
   }
 
+  const keypadDigits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
   return (
     <section className="mx-auto w-full max-w-4xl space-y-6 px-4 py-8 sm:px-6">
       <header className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 backdrop-blur-md">
@@ -97,22 +99,55 @@ export default function AdminWithdrawalsPage() {
       </header>
 
       {!unlocked ? (
-        <form onSubmit={(e) => void handleUnlock(e)} className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 space-y-4">
+        <form onSubmit={(e) => void handleUnlock(e)} className="mx-auto max-w-sm rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 space-y-4">
           <label className="block text-sm text-ink-muted">
             Admin PIN
             <input
               type="password"
               value={pin}
               onChange={(e) => setPin(e.target.value)}
-              placeholder="Enter Admin PIN"
-              className="mt-2 w-full rounded-xl border border-gold/20 bg-surface px-3 py-2.5 text-sm text-ink focus:border-gold/50 focus:outline-none"
+              placeholder="Enter admin PIN"
+              className="mt-2 w-full rounded-xl border border-gold/20 bg-surface px-3 py-2.5 text-center text-lg tracking-[0.35em] text-ink focus:border-gold/50 focus:outline-none"
             />
           </label>
+          <div className="grid grid-cols-3 gap-2">
+            {keypadDigits.map((digit) => (
+              <button
+                key={digit}
+                type="button"
+                onClick={() => setPin((prev) => prev + digit)}
+                className="min-h-12 rounded-xl border border-gold/20 bg-surface text-base font-semibold text-ink hover:border-gold/40"
+              >
+                {digit}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setPin("")}
+              className="min-h-12 rounded-xl border border-gold/20 bg-surface text-xs font-medium text-ink-muted hover:border-gold/40 hover:text-ink"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => setPin((prev) => prev + "0")}
+              className="min-h-12 rounded-xl border border-gold/20 bg-surface text-base font-semibold text-ink hover:border-gold/40"
+            >
+              0
+            </button>
+            <button
+              type="button"
+              onClick={() => setPin((prev) => prev.slice(0, -1))}
+              className="min-h-12 rounded-xl border border-gold/20 bg-surface text-xs font-medium text-ink-muted hover:border-gold/40 hover:text-ink"
+            >
+              Back
+            </button>
+          </div>
           {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
           <button
             type="submit"
             disabled={loading || !pin.trim()}
-            className="min-h-11 rounded-xl bg-gold px-5 text-sm font-semibold text-surface transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="min-h-11 w-full rounded-xl bg-gold px-5 text-sm font-semibold text-surface transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {loading ? "Checking..." : "Unlock"}
           </button>
@@ -156,23 +191,23 @@ export default function AdminWithdrawalsPage() {
                     <p className="text-ink-muted">
                       {row.account_name} · {row.bank_name} ({row.account_number})
                     </p>
-                    <p className="text-xs text-ink-muted">{row.ref}</p>
+                    <p className="text-xs text-ink-muted">{row.public_id}</p>
                   </div>
 
-                  {row.status === "pending" && (
+                  {row.status === "reserved" && (
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={busyRef === row.ref}
-                        onClick={() => void handleSettle(row.ref, "approve")}
+                        disabled={busyRef === row.public_id}
+                        onClick={() => void handleSettle(row.public_id, "approve")}
                         className="min-h-10 rounded-xl bg-gold px-4 text-xs font-semibold text-surface hover:opacity-90 disabled:opacity-50"
                       >
-                        {busyRef === row.ref ? "Working..." : "Approve & Pay"}
+                        {busyRef === row.public_id ? "Working..." : "Approve & Pay"}
                       </button>
                       <button
                         type="button"
-                        disabled={busyRef === row.ref}
-                        onClick={() => void handleSettle(row.ref, "reject")}
+                        disabled={busyRef === row.public_id}
+                        onClick={() => void handleSettle(row.public_id, "reject")}
                         className="min-h-10 rounded-xl border border-red-500/30 px-4 text-xs text-red-400 hover:border-red-500/50 hover:text-red-300 disabled:opacity-50"
                       >
                         Reject & Reverse

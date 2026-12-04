@@ -20,7 +20,7 @@ export async function POST(
   const auth = await requireAccountSession();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   const pin = req.headers.get("x-admin-pin") ?? "";
-  if (!verifyAdminPin(pin)) {
+  if (!(await verifyAdminPin(pin))) {
     return NextResponse.json({ error: "Invalid admin PIN" }, { status: 403 });
   }
   const { ref } = await context.params;
@@ -43,8 +43,8 @@ export async function POST(
   }
   const { data: row, error: fetchErr } = await db
     .from("withdrawal_requests")
-    .select("ref, net_minor, bank_code, account_number, status")
-    .eq("ref", ref)
+    .select("public_id, net_minor, bank_code, account_number, status")
+    .eq("public_id", ref)
     .maybeSingle();
   if (fetchErr) {
     return NextResponse.json({ error: fetchErr.message }, { status: 500 });
@@ -52,7 +52,7 @@ export async function POST(
   if (!row) {
     return NextResponse.json({ error: "Withdrawal not found" }, { status: 404 });
   }
-  if (row.status !== "pending") {
+  if (row.status !== "reserved") {
     return NextResponse.json({ error: `Withdrawal is already ${row.status}` }, { status: 409 });
   }
   if (action === "reject") {
@@ -67,7 +67,7 @@ export async function POST(
     accountBank: String(row.bank_code),
     accountNumber: String(row.account_number),
     amountNaira,
-    reference: String(row.ref),
+    reference: String(row.public_id),
   });
   const settled = await settleWithdrawal(ref, "paid");
   return NextResponse.json({ ok: true, outcome: "paid", transfer, settled });

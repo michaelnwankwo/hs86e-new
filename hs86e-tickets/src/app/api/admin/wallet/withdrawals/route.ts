@@ -25,7 +25,7 @@ export async function GET(req: Request) {
   }
   const { data, error } = await db
     .from("withdrawal_requests")
-    .select("id, wallet_id, ref, amount_minor, fee_minor, net_minor, bank_code, bank_name, account_number, account_name, status, created_at, settled_at")
+    .select("id, wallet_id, public_id, amount_minor, fee_minor, net_minor, bank_code, bank_name, account_number, account_name, status, created_at, updated_at")
     .order("created_at", { ascending: false })
     .limit(50);
   if (error) {
