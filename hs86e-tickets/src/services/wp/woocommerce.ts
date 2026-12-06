@@ -1,3 +1,4 @@
+import { normalizeCurrency, parseDecimalAmount } from "@/lib/currency";
 import { stripHtml } from "@/lib/utils";
 import type { EventProduct, TicketTier, TicketVariation } from "@/lib/types";
 import { LOGO_PATH } from "@/lib/constants";
@@ -15,6 +16,7 @@ interface WcVariation {
   price?: string;
   regular_price?: string;
   stock_quantity?: number | null;
+  stock_status?: string;
   manage_stock?: boolean;
   attributes?: { name: string; option: string }[];
 }
@@ -32,6 +34,7 @@ interface WcProduct {
   type?: string;
   status?: string;
   stock_quantity?: number | null;
+  stock_status?: string;
   meta_data?: { key: string; value: unknown }[];
   attributes?: { name: string; options?: string[] }[];
 }
@@ -49,8 +52,15 @@ function asTier(raw: string): TicketTier {
 }
 
 function toNumber(value: string | undefined, fallback = 0) {
-  const n = Number(value);
+  const n = parseDecimalAmount(value);
   return Number.isFinite(n) ? n : fallback;
+}
+
+/** Available stock: null means unlimited, 0 means sold out. */
+function stockFor(row: { manage_stock?: boolean; stock_quantity?: number | null; stock_status?: string }) {
+  if (row.stock_status === "outofstock") return 0;
+  if (row.manage_stock) return Math.max(0, Number(row.stock_quantity ?? 0));
+  return null;
 }
 
 export function mapWcProduct(
@@ -58,7 +68,9 @@ export function mapWcProduct(
   variations: WcVariation[] = [],
   storeCurrency = "NGN",
 ): EventProduct {
-  const currency = meta(product, "_hs86e_currency") || storeCurrency;
+  // `_hs86e_currency` is an explicit override; otherwise the store currency.
+  // Both are normalized so ₦/NGN/naira and stale USD strings agree.
+  const currency = normalizeCurrency(meta(product, "_hs86e_currency") || storeCurrency, "NGN");
   const mappedVariations: TicketVariation[] =
     variations.length > 0
       ? variations.map((v) => {
@@ -74,7 +86,7 @@ export function mapWcProduct(
             name: option,
             price: toNumber(v.price || v.regular_price),
             currency,
-            stock: v.manage_stock ? v.stock_quantity ?? 0 : null,
+            stock: stockFor(v),
             sku: v.sku || `HS86E-${product.id}-${v.id}`,
           };
         })
@@ -86,7 +98,7 @@ export function mapWcProduct(
             name: product.attributes?.find((a) => /tier|ticket/i.test(a.name))?.options?.[0] || "Regular",
             price: toNumber(product.price || product.regular_price),
             currency,
-            stock: product.stock_quantity ?? null,
+            stock: stockFor(product),
             sku: `HS86E-${product.id}`,
           },
         ];
@@ -118,7 +130,7 @@ async function storeCurrency() {
     const wc = wcClient();
     const { data } = await wc.get<{ id?: string; value?: string }[]>("/settings/general");
     const row = Array.isArray(data) ? data.find((s) => s.id === "woocommerce_currency") : undefined;
-    return row?.value || "NGN";
+    return normalizeCurrency(row?.value, "NGN");
   } catch {
     return "NGN";
   }
@@ -199,7 +211,8 @@ export async function createPendingOrder(input: CreateWcOrderInput) {
 
   const { data } = await wc.post("/orders", {
     status: "pending",
-    currency: input.event.currency,
+    // Never post a raw symbol/stale code: WooCommerce rejects unknown currencies.
+    currency: normalizeCurrency(input.event.currency, "NGN"),
     billing: {
       first_name: firstName,
       last_name: lastName,

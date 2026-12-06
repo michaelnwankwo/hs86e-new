@@ -26,18 +26,39 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
   const [gateway, setGateway] = useState<"flutterwave" | "stripe" | "wallet">("flutterwave");
   const [walletBalanceMinor, setWalletBalanceMinor] = useState<number | null>(null);
   const [walletChecked, setWalletChecked] = useState(false);
+  const [walletDisabled, setWalletDisabled] = useState(false);
 
   useEffect(() => {
     let active = true;
     fetch("/api/wallet/balance", { credentials: "include", cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { session?: { wallet?: { balanceMinor?: number } }; balanceMinor?: number; availableMinor?: number; wallet?: { balanceMinor?: number; availableMinor?: number } } | null) => {
-        if (!active) return;
-        if (typeof (data?.wallet?.balanceMinor ?? data?.session?.wallet?.balanceMinor ?? data?.balanceMinor ?? data?.availableMinor ?? data?.wallet?.availableMinor) === "number") {
-          setWalletBalanceMinor(Number(((data?.wallet?.balanceMinor ?? data?.session?.wallet?.balanceMinor ?? data?.balanceMinor) ?? data?.availableMinor ?? data?.wallet?.availableMinor)));
-        }
-        setWalletChecked(true);
-      })
+      .then(
+        (data: {
+          walletEnabled?: boolean;
+          availableMinor?: number;
+          balanceMinor?: number;
+          wallet?: { availableMinor?: number; balanceMinor?: number };
+          session?: { wallet?: { balanceMinor?: number } };
+        } | null) => {
+          if (!active) return;
+          if (data?.walletEnabled === false) {
+            setWalletDisabled(true);
+            setWalletBalanceMinor(null);
+            setWalletChecked(true);
+            return;
+          }
+          // /api/wallet/balance reports kobo in `availableMinor`; other shapes
+          // are legacy fallbacks. Never read `availableNGN` (major units).
+          const minor =
+            data?.availableMinor ??
+            data?.wallet?.availableMinor ??
+            data?.balanceMinor ??
+            data?.wallet?.balanceMinor ??
+            data?.session?.wallet?.balanceMinor;
+          setWalletBalanceMinor(typeof minor === "number" ? minor : null);
+          setWalletChecked(true);
+        },
+      )
       .catch(() => {
         if (active) setWalletChecked(true);
       });
@@ -46,6 +67,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
     };
   }, []);
   const [error, setError] = useState<string | null>(null);
+  const [errorRef, setErrorRef] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const variation = useMemo(
@@ -53,10 +75,14 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
     [event.variations, variationId],
   );
   const total = (variation?.price ?? 0) * quantity;
+  const totalMinor = Math.round(total * 100);
+  const isNaira = (event.currency || "NGN").toUpperCase() === "NGN";
+  const walletUsable = isNaira && !walletDisabled;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setErrorRef(null);
     const parsed = schema.safeParse({
       name,
       email,
@@ -79,8 +105,14 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
           ...parsed.data,
         }),
       });
-      const data = (await res.json()) as { redirectUrl?: string; error?: string };
+      const data = (await res.json()) as {
+        redirectUrl?: string;
+        error?: string;
+        code?: string;
+        requestId?: string;
+      };
       if (!res.ok || !data.redirectUrl) {
+        setErrorRef([data.code, data.requestId].filter(Boolean).join(" · ") || null);
         throw new Error(data.error || "Checkout failed");
       }
       window.location.href = data.redirectUrl;
@@ -203,7 +235,8 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
         <button
           type="button"
           onClick={() => setGateway("wallet")}
-          className={`mt-2 w-full rounded-xl border px-4 py-3 text-left text-sm transition-colors ${
+          disabled={!walletUsable}
+          className={`mt-2 w-full rounded-xl border px-4 py-3 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
             gateway === "wallet"
               ? "border-gold-champagne bg-gold/10 text-gold"
               : "border-gold/20 text-ink-muted hover:border-gold/40"
@@ -212,22 +245,35 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium">Wallet Balance</span>
             <span className="text-xs uppercase tracking-wider">
-              {!walletChecked
-                ? "Checking..."
-                : walletBalanceMinor === null
-                  ? "Sign in required"
-                  : formatMoney(walletBalanceMinor / 100, "NGN")}
+              {!isNaira
+                ? "NGN only"
+                : !walletChecked
+                  ? "Checking..."
+                  : walletDisabled
+                    ? "Unavailable"
+                    : walletBalanceMinor === null
+                      ? "Sign in required"
+                      : formatMoney(walletBalanceMinor / 100, "NGN")}
             </span>
           </div>
           <span className="mt-1 block text-[10px] uppercase tracking-wider text-ink-dim">
-            {walletBalanceMinor !== null && walletBalanceMinor < Math.round(total * 100)
-              ? "Insufficient balance - top up in Wallet"
-              : "Instant ticket issuance - No redirect"}
+            {!isNaira
+              ? "Wallet balance can only pay for Naira events"
+              : walletBalanceMinor !== null && walletBalanceMinor < totalMinor
+                ? "Insufficient balance - top up in Wallet"
+                : "Instant ticket issuance - No redirect"}
           </span>
         </button>
       </div>
 
-      {error ? <StatusBanner tone="danger">{error}</StatusBanner> : null}
+      {error ? (
+        <div>
+          <StatusBanner tone="danger">{error}</StatusBanner>
+          {errorRef ? (
+            <p className="mt-1 text-[11px] text-ink-dim">Reference: {errorRef}</p>
+          ) : null}
+        </div>
+      ) : null}
 
       <Button
         type="submit"
@@ -236,11 +282,11 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
         disabled={
           busy ||
           (gateway === "wallet" &&
-            (walletBalanceMinor === null || walletBalanceMinor < Math.round(total * 100)))
+            (!walletUsable || walletBalanceMinor === null || walletBalanceMinor < totalMinor))
         }
       >
         {busy
-          ? "Opening checkoutâ€¦"
+          ? "Opening checkout…"
           : total === 0
             ? "GET TICKETS"
             : gateway === "wallet"

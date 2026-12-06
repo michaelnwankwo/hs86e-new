@@ -40,12 +40,37 @@ export function supabaseAdmin(): SupabaseClient | null {
   return cached;
 }
 
+/**
+ * Wallet RPC failure with the Postgres function name and the raw provider
+ * message, so /api/checkout can log and report the real cause instead of a
+ * generic "checkout unavailable" banner.
+ */
+export class WalletRpcError extends Error {
+  readonly code: string;
+  readonly fn: string;
+
+  constructor(code: string, fn: string, message: string) {
+    super(message);
+    this.name = "WalletRpcError";
+    this.code = code;
+    this.fn = fn;
+  }
+}
+
 /** RPC wrapper — returns parsed JSON body cast to `T`. Throws on rpc errors. */
 async function rpc<T>(fn: string, args: Record<string, unknown>): Promise<T> {
   const db = supabaseAdmin();
-  if (!db) throw new Error("supabase_not_configured");
+  if (!db) {
+    throw new WalletRpcError(
+      "wallet_not_configured",
+      fn,
+      "Supabase is not configured (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)",
+    );
+  }
   const { data, error } = await db.rpc(fn, args);
-  if (error) throw new Error(`${fn} failed: ${error.message}`);
+  if (error) {
+    throw new WalletRpcError("wallet_rpc_failed", fn, `${fn} failed: ${error.message}`);
+  }
   return data as T;
 }
 

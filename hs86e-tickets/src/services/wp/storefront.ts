@@ -1,5 +1,6 @@
 import axios from "axios";
 import { LOGO_PATH } from "@/lib/constants";
+import { normalizeCurrency, parseMinorAmount } from "@/lib/currency";
 import { stripHtml } from "@/lib/utils";
 import type { EventProduct, TicketVariation } from "@/lib/types";
 import { getEnv } from "@/lib/env";
@@ -55,10 +56,10 @@ function storeClient() {
   });
 }
 
-function money(raw: string | undefined, minor = 2) {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return 0;
-  return n / 10 ** minor;
+function money(raw: string | undefined, minor: number | undefined) {
+  // Store API prices are minor units; symbols/decimals are tolerated so a
+  // currency switch can never turn a ₦1 tier into ₦0.01 or an empty price.
+  return parseMinorAmount(raw, minor);
 }
 
 function uniqueImages(images: StoreImage[] | undefined) {
@@ -69,10 +70,13 @@ function uniqueImages(images: StoreImage[] | undefined) {
 }
 
 function mapStoreProduct(product: StoreProduct, fallbackDate?: string): EventProduct {
-  const currency = product.prices?.currency_code || "USD";
-  const minor = product.prices?.currency_minor_unit ?? 2;
-  const price = money(product.prices?.price || product.prices?.regular_price, minor);
+  // NGN is the store default. A stale `currency_code` from the USD days (or a
+  // bare symbol) must normalize instead of falling back to USD, or wallet
+  // checkout rejects the event with "NGN events only".
+  const currency = normalizeCurrency(product.prices?.currency_code, "NGN");
+  const price = money(product.prices?.price || product.prices?.regular_price, product.prices?.currency_minor_unit);
   const gallery = uniqueImages(product.images);
+  const purchasable = product.is_purchasable !== false && product.is_in_stock !== false;
   const variation: TicketVariation = {
     id: String(product.id),
     productId: String(product.id),
@@ -80,7 +84,7 @@ function mapStoreProduct(product: StoreProduct, fallbackDate?: string): EventPro
     name: product.type === "simple" && price === 0 ? "Waitlist" : "Regular",
     price,
     currency,
-    stock: product.is_in_stock === false ? 0 : null,
+    stock: purchasable ? null : 0,
     sku: `HS86E-${product.id}`,
   };
 
