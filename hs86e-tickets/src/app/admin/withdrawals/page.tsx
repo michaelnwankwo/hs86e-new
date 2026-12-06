@@ -236,7 +236,7 @@ export default function AdminWithdrawalsPage() {
                         <span className="text-xs text-ink-muted">(fee {formatNaira(row.fee_minor)})</span>
                         <span className="rounded-full border border-gold/20 px-2 py-0.5 text-xs uppercase text-gold">{row.status}</span>
                       </div>
-                      <p className="text-ink-muted">{row.account_name} \u00B7 {row.bank_name} ({row.account_number})</p>
+                      <p className="text-ink-muted">{row.account_name} - {row.bank_name} ({row.account_number})</p>
                       <p className="text-xs text-ink-muted">{row.public_id}</p>
                     </div>
                     {row.status === "reserved" && (
@@ -264,7 +264,7 @@ export default function AdminWithdrawalsPage() {
                       <span className="font-semibold text-ink">{ev.title}</span>
                       <span className="rounded-full border border-gold/20 px-2 py-0.5 text-xs uppercase text-gold">{ev.status}</span>
                     </div>
-                    <p className="text-ink-muted">{ev.category ?? "Event"} \u00B7 {ev.venue_name ?? "TBA"} \u00B7 {ev.city ?? ""}</p>
+                    <p className="text-ink-muted">{ev.category ?? "Event"} - {ev.venue_name ?? "TBA"} - {ev.city ?? ""}</p>
                     <p className="text-xs text-ink-muted">{new Date(ev.starts_at).toLocaleString()}</p>
                   </div>
                   {true && (

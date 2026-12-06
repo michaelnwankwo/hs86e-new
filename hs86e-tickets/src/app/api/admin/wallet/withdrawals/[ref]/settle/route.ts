@@ -60,7 +60,8 @@ export async function POST(
   if (!Number.isFinite(amountNaira) || amountNaira <= 0) {
     return NextResponse.json({ error: "Invalid net withdrawal amount" }, { status: 400 });
   }
-  const transfer = await initiateFlutterwaveTransfer({
+  try {
+    const transfer = await initiateFlutterwaveTransfer({
     accountBank: String(row.bank_code),
     accountNumber: String(row.account_number),
     amountNaira,
@@ -68,4 +69,8 @@ export async function POST(
   });
   const settled = await settleWithdrawal(ref, "paid");
   return NextResponse.json({ ok: true, outcome: "paid", transfer, settled });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Transfer failed";
+    return NextResponse.json({ error: msg }, { status: 502 });
+  }
 }
