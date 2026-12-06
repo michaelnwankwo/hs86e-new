@@ -44,6 +44,13 @@ const nextConfig = {
    * ordinary pages.
    */
   skipTrailingSlashRedirect: true,
+  /*
+   * Netlify's COMMIT_REF exists in the BUILD container but not in the function
+   * runtime, so `process.env.COMMIT_REF` read at request time is always null -
+   * which made /api/health and the webhook probe useless for answering "is this
+   * push live?". Inlining it at build time makes `commit` report the SHA.
+   */
+  env: { COMMIT_REF: process.env.COMMIT_REF ?? "" },
   images: {
     formats: ["image/avif", "image/webp"],
     dangerouslyAllowSVG: false,

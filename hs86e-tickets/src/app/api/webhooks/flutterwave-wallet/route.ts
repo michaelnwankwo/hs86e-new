@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { flutterwaveWebhookSecret } from "@/services/payments/flutterwave";
-import { handleFlutterwaveWebhook } from "@/lib/payments/flw-webhook";
+import { RELAY_HEADER, handleFlutterwaveWebhook } from "@/lib/payments/flw-webhook";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -46,6 +46,12 @@ function probe() {
       signatureSchemes: ["verif-hash", "flutterwave-signature"],
       canonicalUrl: "/api/webhooks/flutterwave-wallet",
       acceptedEvents: ["charge.completed", "charge.successful", "charge.success"],
+      /**
+       * A WordPress relay in front of this route echoes its own marker here, so
+       * `relayed: true` in a log line proves the delivery came through
+       * hotsince86ent.com rather than from Flutterwave directly.
+       */
+      relayHeader: RELAY_HEADER,
       /** Netlify injects COMMIT_REF at build time: one curl proves which push is live. */
       commit: process.env.COMMIT_REF ?? null,
     },

@@ -44,6 +44,13 @@ import {
 const MAX_BODY_BYTES = 262_144; // 256 KB - FLW payloads are tiny
 /** Netlify sets COMMIT_REF at build time; it ties a log line to a deployment. */
 const BUILD = process.env.COMMIT_REF ?? process.env.VERCEL_GIT_COMMIT_SHA ?? "dev";
+/**
+ * Set by the WordPress relay (mu-plugin `hs86e-flw-webhook-relay.php`) when a
+ * delivery arrives via https://hotsince86ent.com instead of directly from
+ * Flutterwave. Diagnostic only - the signature check below is what authenticates
+ * a request, so forging this header changes nothing.
+ */
+export const RELAY_HEADER = "x-hs86e-relay";
 const DEPOSIT_PREFIX = "WLT-DEPOSIT-";
 const ORDER_REF = /^hs86e-(\d+)-/;
 const SUPPORTED_EVENTS = new Set(["charge.completed", "charge.successful", "charge.success"]);
@@ -82,6 +89,7 @@ async function settleOrIgnore(eventId: string | null, reason: string, extra: Rec
 
 export async function handleFlutterwaveWebhook(request: Request, route: string): Promise<NextResponse> {
   const started = Date.now();
+  const relayed = request.headers.get(RELAY_HEADER)?.slice(0, 64) ?? null;
 
   // ---- 1. Read the raw body ONCE (size-capped). Signatures are over raw bytes,
   //         so the text is parsed afterwards and never re-serialized. ----
@@ -136,6 +144,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
       eventId: eventId ?? "none",
       suppliedVerifHash: Boolean(request.headers.get("verif-hash")),
       suppliedSignature: Boolean(request.headers.get("flutterwave-signature")),
+      relayed,
     });
     if (eventId) {
       try {
@@ -174,7 +183,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
     try {
       const prior = await providerEventStatus(eventId);
       if (prior?.status === "processed") {
-        log("duplicate_ack", { route, eventId, ms: Date.now() - started });
+        log("duplicate_ack", { route, eventId, relayed, ms: Date.now() - started });
         return reply({ received: true, duplicate: true }, 200);
       }
     } catch {
@@ -204,7 +213,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
     tx = await verifyFlutterwaveTransaction(txId);
   } catch (err) {
     const message = err instanceof Error ? err.message : "unknown";
-    log("provider_verify_failed", { route, eventId, error: message, ms: Date.now() - started });
+    log("provider_verify_failed", { route, eventId, relayed, error: message, ms: Date.now() - started });
     await markProviderEvent(eventId, "flutterwave", "failed", `provider_verify:${message}`.slice(0, 200)).catch(
       () => {},
     );
@@ -252,6 +261,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
         eventId,
         duplicate: Boolean(result.duplicate),
         ref: result.ref,
+        relayed,
         ms: Date.now() - started,
       });
       await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
