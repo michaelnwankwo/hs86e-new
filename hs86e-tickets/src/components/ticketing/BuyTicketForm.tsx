@@ -1,5 +1,4 @@
 "use client";
-import { useCustomerAccount } from "@/components/account/CustomerAccountContext";
 
 import { useEffect, useMemo, useState } from "react";
 import { z } from "zod";
@@ -26,27 +25,16 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
   const [phone, setPhone] = useState("");
   const [gateway, setGateway] = useState<"flutterwave" | "stripe" | "wallet">("flutterwave");
   const [walletBalanceMinor, setWalletBalanceMinor] = useState<number | null>(null);
-  const account = useCustomerAccount();
   const [walletChecked, setWalletChecked] = useState(false);
 
   useEffect(() => {
-    if (typeof account !== "undefined" && account?.status === "signed_in") {
-      const w = account.session?.wallet;
-      if (w && w.status === "ready" && typeof w.balanceMinor === "number") {
-        setWalletBalanceMinor(w.balanceMinor);
-      }
-      setWalletChecked(true);
-    }
-  }, [account]);
-
-  useEffect(() => {
     let active = true;
-    fetch("/api/wallet/balance", { credentials: "include", cache: "no-store" })
+    fetch("/api/account/session", { credentials: "include", cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { balanceMinor?: number; availableMinor?: number; wallet?: { availableMinor?: number } } | null) => {
+      .then((data: { session?: { wallet?: { balanceMinor?: number } }; balanceMinor?: number; availableMinor?: number; wallet?: { availableMinor?: number } } | null) => {
         if (!active) return;
         if (typeof data?.wallet?.availableMinor === "number") {
-          setWalletBalanceMinor(Number(data?.balanceMinor ?? data?.availableMinor ?? data?.wallet?.availableMinor));
+          setWalletBalanceMinor(Number((data?.session?.wallet?.balanceMinor ?? data?.balanceMinor ?? data?.availableMinor ?? data?.wallet?.availableMinor)));
         }
         setWalletChecked(true);
       })
