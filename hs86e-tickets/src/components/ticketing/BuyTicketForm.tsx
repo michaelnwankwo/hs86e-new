@@ -29,7 +29,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/wallet")
+    fetch("/api/wallet/balance", { credentials: "include", cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { balanceMinor?: number; availableMinor?: number; wallet?: { availableMinor?: number } } | null) => {
         if (!active) return;
@@ -185,7 +185,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
             }`}
           >
             Flutterwave
-            <span className="mt-1 block text-[10px] uppercase tracking-wider">NGN Â· USSD</span>
+            <span className="mt-1 block text-[10px] uppercase tracking-wider">NGN \u00B7 USSD</span>
           </button>
           <button
             type="button"
@@ -222,7 +222,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
           <span className="mt-1 block text-[10px] uppercase tracking-wider text-ink-dim">
             {walletBalanceMinor !== null && walletBalanceMinor < Math.round(total * 100)
               ? "Insufficient balance â€” top up in Wallet"
-              : "Instant ticket issuance Â· No redirect"}
+              : "Instant ticket issuance \u00B7 No redirect"}
           </span>
         </button>
       </div>

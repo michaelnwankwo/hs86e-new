@@ -83,8 +83,8 @@ function MySubmissions({ items }: { items: Submission[] }) {
                 <p className="truncate text-sm font-semibold text-ink">{s.title}</p>
                 <p className="mt-0.5 text-[11px] text-ink-muted">
                   {new Date(s.starts_at).toLocaleDateString("en-NG", { dateStyle: "medium" })}
-                  {s.category ? ` Â· ${s.category}` : ""}
-                  {s.fee_ref ? <> Â· <span className="font-mono text-gold/80">{s.fee_ref}</span></> : null}
+                  {s.category ? ` \u00B7 ${s.category}` : ""}
+                  {s.fee_ref ? <> \u00B7 <span className="font-mono text-gold/80">{s.fee_ref}</span></> : null}
                 </p>
               </div>
               <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${pill.cls}`}>
@@ -407,7 +407,7 @@ export function CreateEventScreen() {
                     <input id={`tier-name-${tier.id}`} type="text" value={tier.name} onChange={(e) => setTier(tier.id, { name: e.target.value })} placeholder="Early Bird" className={inputCls} maxLength={60} />
                   </div>
                   <div>
-                    <label className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted" htmlFor={`tier-price-${tier.id}`}>Price â‚¦</label>
+                    <label className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted" htmlFor={`tier-price-${tier.id}`}>Price \u20A6</label>
                     <input id={`tier-price-${tier.id}`} type="text" inputMode="decimal" value={tier.price} onChange={(e) => setTier(tier.id, { price: e.target.value })} placeholder="0 = Free" className={inputCls} />
                   </div>
                   <div>
@@ -437,8 +437,8 @@ export function CreateEventScreen() {
                   ["Title", title.trim() || "â€”"],
                   ["Category", category || "â€”"],
                   ["When", startAt ? new Date(startAt).toLocaleString("en-NG", { dateStyle: "full", timeStyle: "short" }) : "â€”"],
-                  ["Where", [venueName.trim(), venueAddress.trim(), city.trim()].filter(Boolean).join(" Â· ") || "Venue to be confirmed"],
-                  ["Tickets", tiers.map((t) => `${t.name.trim() || "Tier"} â€” ${(Number(t.price.replace(/[^\d.]/g, "")) || 0) === 0 ? "Free" : formatMoney(Number(t.price.replace(/[^\d.]/g, "")) || 0, "NGN")}${t.quantity.trim() ? ` Ã—${t.quantity}` : ""}`).join(" Â· ")],
+                  ["Where", [venueName.trim(), venueAddress.trim(), city.trim()].filter(Boolean).join(" \u00B7 ") || "Venue to be confirmed"],
+                  ["Tickets", tiers.map((t) => `${t.name.trim() || "Tier"} â€” ${(Number(t.price.replace(/[^\d.]/g, "")) || 0) === 0 ? "Free" : formatMoney(Number(t.price.replace(/[^\d.]/g, "")) || 0, "NGN")}${t.quantity.trim() ? ` Ã—${t.quantity}` : ""}`).join(" \u00B7 ")],
                 ].map(([k, v]) => (
                   <div key={k as string} className="grid grid-cols-[5.5rem_1fr] gap-3 px-4 py-3 sm:grid-cols-[7rem_1fr]">
                     <dt className="text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-dim">{k as string}</dt>

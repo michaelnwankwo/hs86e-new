@@ -6,7 +6,7 @@ import { CalendarDays, Gamepad2, Plus, Wallet, UserRound } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * Floating curved bottom navigation Ã¢â‚¬â€ Games Ã‚Â· Events Ã‚Â· CREATE (elevated center) Ã‚Â· Wallet Ã‚Â· Account.
+ * Floating curved bottom navigation Ã¢â‚¬â€ Games \u00B7 Events \u00B7 CREATE (elevated center) \u00B7 Wallet \u00B7 Account.
  * The elevated center pill opens the event creation flow. Gold = brand standard (#D4AF37 family).
  */
 const items = [
