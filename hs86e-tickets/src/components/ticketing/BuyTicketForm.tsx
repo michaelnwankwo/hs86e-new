@@ -23,7 +23,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [gateway, setGateway] = useState<PaymentGateway>("flutterwave");
+  const [gateway, setGateway] = useState<"flutterwave" | "stripe" | "wallet">("flutterwave");
   const [walletBalanceMinor, setWalletBalanceMinor] = useState<number | null>(null);
   const [walletChecked, setWalletChecked] = useState(false);
 

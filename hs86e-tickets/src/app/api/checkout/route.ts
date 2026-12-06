@@ -88,13 +88,13 @@ async function handleCheckout(request: Request) {
       eventSlug: event.slug,
       variationId: variation.id,
       quantity: input.quantity,
-      gateway: input.gateway,
+      gateway: input.gateway === "wallet" ? "flutterwave" : input.gateway,
     });
     const redirectUrl = `${appUrl()}/checkout/simulate?order=${order.id}&key=${order.orderKey}&gateway=${input.gateway}`;
     return NextResponse.json({
       orderId: order.id,
       orderKey: order.orderKey,
-      gateway: input.gateway,
+      gateway: input.gateway === "wallet" ? "flutterwave" : input.gateway,
       redirectUrl,
       demo: true,
     });
@@ -107,7 +107,7 @@ async function handleCheckout(request: Request) {
     name: input.name,
     email: input.email,
     phone: input.phone,
-    gateway: input.gateway,
+    gateway: input.gateway === "wallet" ? "flutterwave" : input.gateway,
   });
 
   if (amount === 0) {
@@ -116,7 +116,7 @@ async function handleCheckout(request: Request) {
     return NextResponse.json({
       orderId: order.id,
       orderKey: order.orderKey,
-      gateway: input.gateway,
+      gateway: input.gateway === "wallet" ? "flutterwave" : input.gateway,
       redirectUrl: `${appUrl()}/checkout/success?order=${order.id}&key=${order.orderKey}`,
     });
   }
