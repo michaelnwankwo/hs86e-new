@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import Script from "next/script";
-import { Cinzel, Outfit } from "next/font/google";
 import { AppFooter } from "@/components/layout/AppFooter";
 import { AuthAwareShell } from "@/components/layout/AuthAwareShell";
 import { AppHeader } from "@/components/layout/AppHeader";
@@ -9,17 +8,8 @@ import { Providers } from "@/components/layout/Providers";
 import { BRAND, LOGO_PATH } from "@/lib/constants";
 import "@/styles/globals.css";
 
-const display = Cinzel({
-  subsets: ["latin"],
-  variable: "--font-display",
-  weight: ["500", "600", "700"],
-});
-
-const sans = Outfit({
-  subsets: ["latin"],
-  variable: "--font-sans",
-  weight: ["400", "500", "600", "700"],
-});
+const display = { variable: "font-display" };
+const sans = { variable: "font-sans" };
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"),
