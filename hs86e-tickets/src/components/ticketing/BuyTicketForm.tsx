@@ -1,4 +1,5 @@
 "use client";
+import { useCustomerAccount } from "@/components/account/CustomerAccountContext";
 
 import { useEffect, useMemo, useState } from "react";
 import { z } from "zod";
@@ -25,7 +26,18 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
   const [phone, setPhone] = useState("");
   const [gateway, setGateway] = useState<"flutterwave" | "stripe" | "wallet">("flutterwave");
   const [walletBalanceMinor, setWalletBalanceMinor] = useState<number | null>(null);
+  const account = useCustomerAccount();
   const [walletChecked, setWalletChecked] = useState(false);
+
+  useEffect(() => {
+    if (typeof account !== "undefined" && account?.status === "signed_in") {
+      const w = account.session?.wallet;
+      if (w && w.status === "ready" && typeof w.balanceMinor === "number") {
+        setWalletBalanceMinor(w.balanceMinor);
+      }
+      setWalletChecked(true);
+    }
+  }, [account]);
 
   useEffect(() => {
     let active = true;
@@ -185,7 +197,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
             }`}
           >
             Flutterwave
-            <span className="mt-1 block text-[10px] uppercase tracking-wider">NGN \u00B7 USSD</span>
+            <span className="mt-1 block text-[10px] uppercase tracking-wider">NGN &middot; USSD</span>
           </button>
           <button
             type="button"
@@ -222,7 +234,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
           <span className="mt-1 block text-[10px] uppercase tracking-wider text-ink-dim">
             {walletBalanceMinor !== null && walletBalanceMinor < Math.round(total * 100)
               ? "Insufficient balance â€” top up in Wallet"
-              : "Instant ticket issuance \u00B7 No redirect"}
+              : "Instant ticket issuance &middot; No redirect"}
           </span>
         </button>
       </div>
