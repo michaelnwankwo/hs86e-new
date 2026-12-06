@@ -28,7 +28,7 @@ export async function POST(request: Request) {
   } catch (err) {
     console.error("[hs86e] /api/checkout recovered from unexpected failure:", err);
     return NextResponse.json(
-      { error: "Checkout is temporarily unavailable. Please try again shortly." },
+      { error: err instanceof Error ? err.message : "Checkout is temporarily unavailable." },
       { status: 503 },
     );
   }
