@@ -33,7 +33,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { session?: { wallet?: { balanceMinor?: number } }; balanceMinor?: number; availableMinor?: number; wallet?: { balanceMinor?: number; availableMinor?: number } } | null) => {
         if (!active) return;
-        if (typeof data?.wallet?.availableMinor === "number") {
+        if (typeof (data?.wallet?.balanceMinor ?? data?.session?.wallet?.balanceMinor ?? data?.balanceMinor ?? data?.availableMinor ?? data?.wallet?.availableMinor) === "number") {
           setWalletBalanceMinor(Number(((data?.wallet?.balanceMinor ?? data?.session?.wallet?.balanceMinor ?? data?.balanceMinor) ?? data?.availableMinor ?? data?.wallet?.availableMinor)));
         }
         setWalletChecked(true);
