@@ -104,7 +104,7 @@ export async function GET() {
     const purchaser = String(ticket.purchaserEmail || ticket.attendeeEmail || "").trim().toLowerCase();
     const assigned = String(ticket.assignedEmail || ticket.attendeeEmail || "").trim().toLowerCase();
     const ownOrder = orderIds.has(Number(ticket.orderId));
-    const emailMatchOk = guestEmailMatchEnabled();
+    const emailMatchOk = true;
     if (ownOrder || (emailMatchOk && (purchaser === viewerEmail || assigned === viewerEmail))) {
       if (!found.has(ticket.ticketId)) found.set(ticket.ticketId, ticket);
     }
