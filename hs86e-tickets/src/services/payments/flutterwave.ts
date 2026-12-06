@@ -69,6 +69,19 @@ export function flutterwaveWebhookSecret(): string | undefined {
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
 }
 
+/**
+ * Which environment variable supplied the webhook secret, without revealing
+ * the value. Exposed by /api/health: a deployment that carries only the
+ * Flutterwave-documented `FLW_SECRET_HASH` name used to look identical to one
+ * with nothing configured at all.
+ */
+export function flutterwaveWebhookSecretSource(): "FLW_WEBHOOK_HASH" | "FLW_SECRET_HASH" | null {
+  const env = getEnvSafe();
+  if (env.FLW_WEBHOOK_HASH?.trim()) return "FLW_WEBHOOK_HASH";
+  if (env.FLW_SECRET_HASH?.trim()) return "FLW_SECRET_HASH";
+  return null;
+}
+
 function constantTimeEquals(a: string, b: string) {
   const left = Buffer.from(a, "utf8");
   const right = Buffer.from(b, "utf8");
@@ -108,13 +121,16 @@ export function verifyFlutterwaveRequest(input: {
   if (!secret) return { ok: false, scheme: "none" };
 
   const verifHash = input.verifHash?.trim();
-  if (verifHash) {
-    // A present-but-wrong verif-hash never falls through to the HMAC path.
-    return { ok: constantTimeEquals(verifHash, secret), scheme: "verif-hash" };
+  if (verifHash && constantTimeEquals(verifHash, secret)) {
+    return { ok: true, scheme: "verif-hash" };
   }
 
   const signature = (input.signature ?? input.signatureAlt ?? "").trim();
   if (signature) {
+    // An account that sends BOTH headers can carry a stale/placeholder
+    // verif-hash next to a valid v4 signature. Falling back to the HMAC here is
+    // not a bypass - HMAC over the raw body is the stronger of the two checks,
+    // and a request with a wrong verif-hash and no signature still fails below.
     const expected = createHmac("sha256", secret).update(input.rawBody, "utf8").digest("base64");
     // Some gateways forward the digest as `sha256=<base64>`; strip the prefix.
     const supplied = signature.startsWith("sha256=") ? signature.slice(7).trim() : signature;
@@ -124,12 +140,19 @@ export function verifyFlutterwaveRequest(input: {
   return { ok: false, scheme: "verif-hash" };
 }
 
-export async function verifyFlutterwaveTransaction(id: string | number) {
+export async function verifyFlutterwaveTransaction(id: string | number, timeoutMs = 8_000) {
   const secret = getEnv().FLW_SECRET_KEY;
   if (!secret) throw new Error("FLW_SECRET_KEY is not configured");
   const { data } = await axios.get(`${FLW_API}/transactions/${id}/verify`, {
     headers: { Authorization: `Bearer ${secret}` },
-    timeout: 18_000,
+    /*
+     * Bounded well below the delivery budget (Flutterwave times out at 60s and
+     * Netlify caps a synchronous function at 60s): a hanging provider API must
+     * still leave the handler time to answer with a final status instead of
+     * dying without a response, which is what renders as
+     * "Response code: Not available" in the delivery log.
+     */
+    timeout: timeoutMs,
   });
   return data?.data as {
     id: number;

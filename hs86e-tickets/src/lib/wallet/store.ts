@@ -181,6 +181,24 @@ export async function recordProviderEvent(input: { provider: string; eventId: st
   return data;
 }
 
+/**
+ * Current inbox state for one provider event, or null if it was never seen.
+ * Used to acknowledge an already-settled delivery immediately instead of
+ * re-running a provider round-trip that cannot change the outcome.
+ */
+export async function providerEventStatus(eventId: string, provider = "flutterwave") {
+  const db = supabaseAdmin();
+  if (!db) throw new Error("supabase_not_configured");
+  const { data, error } = await db
+    .from("provider_events")
+    .select("status, last_error")
+    .eq("provider", provider)
+    .eq("event_id", eventId)
+    .maybeSingle();
+  if (error) throw new Error(`provider_event lookup failed: ${error.message}`);
+  return data as { status: "received" | "processed" | "ignored" | "failed"; last_error: string | null } | null;
+}
+
 export async function markProviderEvent(eventId: string, provider: string, status: "processed" | "ignored" | "failed", lastError?: string) {
   const db = supabaseAdmin();
   if (!db) throw new Error("supabase_not_configured");

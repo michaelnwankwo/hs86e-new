@@ -4,6 +4,7 @@ import { verifyFlutterwaveRequest, verifyFlutterwaveTransaction } from "@/servic
 import {
   findDepositIntentByRef,
   markProviderEvent,
+  providerEventStatus,
   recordProviderEvent,
   settleDeposit,
 } from "@/lib/wallet/store";
@@ -41,6 +42,8 @@ import {
  */
 
 const MAX_BODY_BYTES = 262_144; // 256 KB - FLW payloads are tiny
+/** Netlify sets COMMIT_REF at build time; it ties a log line to a deployment. */
+const BUILD = process.env.COMMIT_REF ?? process.env.VERCEL_GIT_COMMIT_SHA ?? "dev";
 const DEPOSIT_PREFIX = "WLT-DEPOSIT-";
 const ORDER_REF = /^hs86e-(\d+)-/;
 const SUPPORTED_EVENTS = new Set(["charge.completed", "charge.successful", "charge.success"]);
@@ -59,7 +62,7 @@ type FlwEnvelope = {
 
 function log(outcome: string, fields: Record<string, unknown> = {}) {
   // One structured line per delivery, grep-friendly. Never logs the secret.
-  console.log(JSON.stringify({ ns: "flw-webhook", outcome, ...fields }));
+  console.log(JSON.stringify({ ns: "flw-webhook", outcome, build: BUILD, ...fields }));
 }
 
 function reply(body: Record<string, unknown>, status: number) {
@@ -69,9 +72,11 @@ function reply(body: Record<string, unknown>, status: number) {
   });
 }
 
-async function settleOrIgnore(eventId: string, reason: string, extra: Record<string, unknown> = {}) {
-  log("ignored", { eventId, reason, ...extra });
-  await markProviderEvent(eventId, "flutterwave", "ignored", reason).catch(() => {});
+async function settleOrIgnore(eventId: string | null, reason: string, extra: Record<string, unknown> = {}) {
+  log("ignored", { eventId: eventId ?? "none", reason, ...extra });
+  // No real transaction id means there is no inbox row to update - never write
+  // a synthetic `flw-unknown` id that would collide across unrelated events.
+  if (eventId) await markProviderEvent(eventId, "flutterwave", "ignored", reason).catch(() => {});
   return reply({ received: true, ignored: true, reason }, 200);
 }
 
@@ -159,22 +164,57 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
     }
   }
 
-  // ---- 4. Shape gates ----
+  // ---- 4. Already settled? Acknowledge in full immediately. ----
+  // A resent delivery of a processed event cannot change anything, and this is
+  // the exact case the dashboard "Resend webhook" button produces on a
+  // historical charge. Answering from the inbox keeps the response deterministic
+  // and milliseconds fast, instead of spending part of the 60s delivery budget
+  // on a provider re-verification that returns the same answer.
+  if (eventId) {
+    try {
+      const prior = await providerEventStatus(eventId);
+      if (prior?.status === "processed") {
+        log("duplicate_ack", { route, eventId, ms: Date.now() - started });
+        return reply({ received: true, duplicate: true }, 200);
+      }
+    } catch {
+      // Inbox read is best-effort: fall through to the full verified path.
+    }
+  }
+
+  // ---- 5. Shape gates ----
   if (!eventName) {
     log("missing_event", { route, eventId: eventId ?? "none" });
     return reply({ error: "Missing event type", code: "missing_event" }, 400);
   }
   if (!SUPPORTED_EVENTS.has(eventName)) {
-    return settleOrIgnore(eventId ?? "flw-unknown", `unsupported_event:${eventName}`, { route, event: eventName });
+    return settleOrIgnore(eventId, `unsupported_event:${eventName}`, { route, event: eventName });
   }
   if (txId == null || !eventId) {
     log("missing_transaction_id", { route, event: eventName });
     return reply({ error: "Missing transaction id", code: "missing_transaction_id" }, 400);
   }
 
+  // ---- 6. Server-side re-verification. The payload is never trusted. ----
+  // A failure here is a provider/config fault, not a payload fault: answer 503
+  // with its own code so the delivery log distinguishes "our key or network is
+  // broken, retry" from a settlement fault, and mark the inbox row accordingly.
+  let tx: Awaited<ReturnType<typeof verifyFlutterwaveTransaction>>;
   try {
-    // ---- 5. Server-side re-verification. The payload is never trusted. ----
-    const tx = await verifyFlutterwaveTransaction(txId);
+    tx = await verifyFlutterwaveTransaction(txId);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "unknown";
+    log("provider_verify_failed", { route, eventId, error: message, ms: Date.now() - started });
+    await markProviderEvent(eventId, "flutterwave", "failed", `provider_verify:${message}`.slice(0, 200)).catch(
+      () => {},
+    );
+    return reply(
+      { error: "Flutterwave verification unavailable", code: "provider_verify_unavailable" },
+      503,
+    );
+  }
+
+  try {
     const status = String(tx?.status ?? "").toLowerCase();
     const txRef = String(tx?.tx_ref ?? "");
     const amountMinor = Math.round(Number(tx?.amount ?? 0) * 100);
@@ -184,7 +224,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
       return settleOrIgnore(eventId, `status:${status || "unknown"}`, { route, ref: txRef });
     }
 
-    // ---- 6a. Wallet deposit ----
+    // ---- 7a. Wallet deposit ----
     if (txRef.startsWith(DEPOSIT_PREFIX)) {
       const intent = await findDepositIntentByRef(txRef);
       if (!intent) {
@@ -218,7 +258,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
       return reply({ received: true, kind: "deposit", ref: result.ref, duplicate: result.duplicate ?? false }, 200);
     }
 
-    // ---- 6b. Ticket order ----
+    // ---- 7b. Ticket order ----
     const orderMatch = ORDER_REF.exec(txRef);
     if (!orderMatch) {
       return settleOrIgnore(eventId, "unknown_ref", { route, ref: txRef });

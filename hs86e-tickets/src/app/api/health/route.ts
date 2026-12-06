@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getEnvIssues, getEnvSafe, hasFooEventsAuth, hasScanSecret, hasWooCommerce, isDemoMode, walletEnabled } from "@/lib/env";
-import { flutterwaveWebhookSecret } from "@/services/payments/flutterwave";
+import { flutterwaveWebhookSecret, flutterwaveWebhookSecretSource } from "@/services/payments/flutterwave";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +20,11 @@ export async function GET() {
     flutterwave: Boolean(env.FLW_SECRET_KEY),
     /** Webhook secret configured? A missing hash makes every delivery 503 (not 401). */
     flutterwaveWebhook: flutterwaveWebhookSecret() ? "configured" : "missing",
+    /** Which env var supplied it (name only, never the value). */
+    flutterwaveWebhookEnvVar: flutterwaveWebhookSecretSource(),
     flutterwaveWebhookSchemes: ["verif-hash", "flutterwave-signature"],
+    /** Deployed commit, so "is the fix live?" is answerable from outside. */
+    commit: process.env.COMMIT_REF ?? null,
     wallet: walletEnabled(),
     scanAuth: hasScanSecret(),
   });

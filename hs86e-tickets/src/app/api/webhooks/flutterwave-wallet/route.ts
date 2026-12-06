@@ -45,6 +45,9 @@ function probe() {
       signature: flutterwaveWebhookSecret() ? "configured" : "missing",
       signatureSchemes: ["verif-hash", "flutterwave-signature"],
       canonicalUrl: "/api/webhooks/flutterwave-wallet",
+      acceptedEvents: ["charge.completed", "charge.successful", "charge.success"],
+      /** Netlify injects COMMIT_REF at build time: one curl proves which push is live. */
+      commit: process.env.COMMIT_REF ?? null,
     },
     { status: 200, headers: { "cache-control": "no-store", "x-hs86e-webhook": "flutterwave" } },
   );

@@ -1,0 +1,258 @@
+diff --git a/hs86e-tickets/src/app/api/health/route.ts b/hs86e-tickets/src/app/api/health/route.ts
+index 00c9a3e..d5e0776 100644
+--- a/hs86e-tickets/src/app/api/health/route.ts
++++ b/hs86e-tickets/src/app/api/health/route.ts
+@@ -1,6 +1,6 @@
+ import { NextResponse } from "next/server";
+ import { getEnvIssues, getEnvSafe, hasFooEventsAuth, hasScanSecret, hasWooCommerce, isDemoMode, walletEnabled } from "@/lib/env";
+-import { flutterwaveWebhookSecret } from "@/services/payments/flutterwave";
++import { flutterwaveWebhookSecret, flutterwaveWebhookSecretSource } from "@/services/payments/flutterwave";
+ 
+ export const dynamic = "force-dynamic";
+ 
+@@ -20,7 +20,11 @@ export async function GET() {
+     flutterwave: Boolean(env.FLW_SECRET_KEY),
+     /** Webhook secret configured? A missing hash makes every delivery 503 (not 401). */
+     flutterwaveWebhook: flutterwaveWebhookSecret() ? "configured" : "missing",
++    /** Which env var supplied it (name only, never the value). */
++    flutterwaveWebhookEnvVar: flutterwaveWebhookSecretSource(),
+     flutterwaveWebhookSchemes: ["verif-hash", "flutterwave-signature"],
++    /** Deployed commit, so "is the fix live?" is answerable from outside. */
++    commit: process.env.COMMIT_REF ?? null,
+     wallet: walletEnabled(),
+     scanAuth: hasScanSecret(),
+   });
+diff --git a/hs86e-tickets/src/app/api/webhooks/flutterwave-wallet/route.ts b/hs86e-tickets/src/app/api/webhooks/flutterwave-wallet/route.ts
+index 86048b9..c61e20a 100644
+--- a/hs86e-tickets/src/app/api/webhooks/flutterwave-wallet/route.ts
++++ b/hs86e-tickets/src/app/api/webhooks/flutterwave-wallet/route.ts
+@@ -45,6 +45,9 @@ function probe() {
+       signature: flutterwaveWebhookSecret() ? "configured" : "missing",
+       signatureSchemes: ["verif-hash", "flutterwave-signature"],
+       canonicalUrl: "/api/webhooks/flutterwave-wallet",
++      acceptedEvents: ["charge.completed", "charge.successful", "charge.success"],
++      /** Netlify injects COMMIT_REF at build time: one curl proves which push is live. */
++      commit: process.env.COMMIT_REF ?? null,
+     },
+     { status: 200, headers: { "cache-control": "no-store", "x-hs86e-webhook": "flutterwave" } },
+   );
+diff --git a/hs86e-tickets/src/lib/payments/flw-webhook.ts b/hs86e-tickets/src/lib/payments/flw-webhook.ts
+index 2b9fe66..f55a447 100644
+--- a/hs86e-tickets/src/lib/payments/flw-webhook.ts
++++ b/hs86e-tickets/src/lib/payments/flw-webhook.ts
+@@ -4,6 +4,7 @@ import { verifyFlutterwaveRequest, verifyFlutterwaveTransaction } from "@/servic
+ import {
+   findDepositIntentByRef,
+   markProviderEvent,
++  providerEventStatus,
+   recordProviderEvent,
+   settleDeposit,
+ } from "@/lib/wallet/store";
+@@ -41,6 +42,8 @@ import {
+  */
+ 
+ const MAX_BODY_BYTES = 262_144; // 256 KB - FLW payloads are tiny
++/** Netlify sets COMMIT_REF at build time; it ties a log line to a deployment. */
++const BUILD = process.env.COMMIT_REF ?? process.env.VERCEL_GIT_COMMIT_SHA ?? "dev";
+ const DEPOSIT_PREFIX = "WLT-DEPOSIT-";
+ const ORDER_REF = /^hs86e-(\d+)-/;
+ const SUPPORTED_EVENTS = new Set(["charge.completed", "charge.successful", "charge.success"]);
+@@ -59,7 +62,7 @@ type FlwEnvelope = {
+ 
+ function log(outcome: string, fields: Record<string, unknown> = {}) {
+   // One structured line per delivery, grep-friendly. Never logs the secret.
+-  console.log(JSON.stringify({ ns: "flw-webhook", outcome, ...fields }));
++  console.log(JSON.stringify({ ns: "flw-webhook", outcome, build: BUILD, ...fields }));
+ }
+ 
+ function reply(body: Record<string, unknown>, status: number) {
+@@ -69,9 +72,11 @@ function reply(body: Record<string, unknown>, status: number) {
+   });
+ }
+ 
+-async function settleOrIgnore(eventId: string, reason: string, extra: Record<string, unknown> = {}) {
+-  log("ignored", { eventId, reason, ...extra });
+-  await markProviderEvent(eventId, "flutterwave", "ignored", reason).catch(() => {});
++async function settleOrIgnore(eventId: string | null, reason: string, extra: Record<string, unknown> = {}) {
++  log("ignored", { eventId: eventId ?? "none", reason, ...extra });
++  // No real transaction id means there is no inbox row to update - never write
++  // a synthetic `flw-unknown` id that would collide across unrelated events.
++  if (eventId) await markProviderEvent(eventId, "flutterwave", "ignored", reason).catch(() => {});
+   return reply({ received: true, ignored: true, reason }, 200);
+ }
+ 
+@@ -159,22 +164,57 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
+     }
+   }
+ 
+-  // ---- 4. Shape gates ----
++  // ---- 4. Already settled? Acknowledge in full immediately. ----
++  // A resent delivery of a processed event cannot change anything, and this is
++  // the exact case the dashboard "Resend webhook" button produces on a
++  // historical charge. Answering from the inbox keeps the response deterministic
++  // and milliseconds fast, instead of spending part of the 60s delivery budget
++  // on a provider re-verification that returns the same answer.
++  if (eventId) {
++    try {
++      const prior = await providerEventStatus(eventId);
++      if (prior?.status === "processed") {
++        log("duplicate_ack", { route, eventId, ms: Date.now() - started });
++        return reply({ received: true, duplicate: true }, 200);
++      }
++    } catch {
++      // Inbox read is best-effort: fall through to the full verified path.
++    }
++  }
++
++  // ---- 5. Shape gates ----
+   if (!eventName) {
+     log("missing_event", { route, eventId: eventId ?? "none" });
+     return reply({ error: "Missing event type", code: "missing_event" }, 400);
+   }
+   if (!SUPPORTED_EVENTS.has(eventName)) {
+-    return settleOrIgnore(eventId ?? "flw-unknown", `unsupported_event:${eventName}`, { route, event: eventName });
++    return settleOrIgnore(eventId, `unsupported_event:${eventName}`, { route, event: eventName });
+   }
+   if (txId == null || !eventId) {
+     log("missing_transaction_id", { route, event: eventName });
+     return reply({ error: "Missing transaction id", code: "missing_transaction_id" }, 400);
+   }
+ 
++  // ---- 6. Server-side re-verification. The payload is never trusted. ----
++  // A failure here is a provider/config fault, not a payload fault: answer 503
++  // with its own code so the delivery log distinguishes "our key or network is
++  // broken, retry" from a settlement fault, and mark the inbox row accordingly.
++  let tx: Awaited<ReturnType<typeof verifyFlutterwaveTransaction>>;
++  try {
++    tx = await verifyFlutterwaveTransaction(txId);
++  } catch (err) {
++    const message = err instanceof Error ? err.message : "unknown";
++    log("provider_verify_failed", { route, eventId, error: message, ms: Date.now() - started });
++    await markProviderEvent(eventId, "flutterwave", "failed", `provider_verify:${message}`.slice(0, 200)).catch(
++      () => {},
++    );
++    return reply(
++      { error: "Flutterwave verification unavailable", code: "provider_verify_unavailable" },
++      503,
++    );
++  }
++
+   try {
+-    // ---- 5. Server-side re-verification. The payload is never trusted. ----
+-    const tx = await verifyFlutterwaveTransaction(txId);
+     const status = String(tx?.status ?? "").toLowerCase();
+     const txRef = String(tx?.tx_ref ?? "");
+     const amountMinor = Math.round(Number(tx?.amount ?? 0) * 100);
+@@ -184,7 +224,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
+       return settleOrIgnore(eventId, `status:${status || "unknown"}`, { route, ref: txRef });
+     }
+ 
+-    // ---- 6a. Wallet deposit ----
++    // ---- 7a. Wallet deposit ----
+     if (txRef.startsWith(DEPOSIT_PREFIX)) {
+       const intent = await findDepositIntentByRef(txRef);
+       if (!intent) {
+@@ -218,7 +258,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
+       return reply({ received: true, kind: "deposit", ref: result.ref, duplicate: result.duplicate ?? false }, 200);
+     }
+ 
+-    // ---- 6b. Ticket order ----
++    // ---- 7b. Ticket order ----
+     const orderMatch = ORDER_REF.exec(txRef);
+     if (!orderMatch) {
+       return settleOrIgnore(eventId, "unknown_ref", { route, ref: txRef });
+diff --git a/hs86e-tickets/src/lib/wallet/store.ts b/hs86e-tickets/src/lib/wallet/store.ts
+index 1792f92..a07375b 100644
+--- a/hs86e-tickets/src/lib/wallet/store.ts
++++ b/hs86e-tickets/src/lib/wallet/store.ts
+@@ -181,6 +181,24 @@ export async function recordProviderEvent(input: { provider: string; eventId: st
+   return data;
+ }
+ 
++/**
++ * Current inbox state for one provider event, or null if it was never seen.
++ * Used to acknowledge an already-settled delivery immediately instead of
++ * re-running a provider round-trip that cannot change the outcome.
++ */
++export async function providerEventStatus(eventId: string, provider = "flutterwave") {
++  const db = supabaseAdmin();
++  if (!db) throw new Error("supabase_not_configured");
++  const { data, error } = await db
++    .from("provider_events")
++    .select("status, last_error")
++    .eq("provider", provider)
++    .eq("event_id", eventId)
++    .maybeSingle();
++  if (error) throw new Error(`provider_event lookup failed: ${error.message}`);
++  return data as { status: "received" | "processed" | "ignored" | "failed"; last_error: string | null } | null;
++}
++
+ export async function markProviderEvent(eventId: string, provider: string, status: "processed" | "ignored" | "failed", lastError?: string) {
+   const db = supabaseAdmin();
+   if (!db) throw new Error("supabase_not_configured");
+diff --git a/hs86e-tickets/src/services/payments/flutterwave.ts b/hs86e-tickets/src/services/payments/flutterwave.ts
+index 6ca75d1..b3ab328 100644
+--- a/hs86e-tickets/src/services/payments/flutterwave.ts
++++ b/hs86e-tickets/src/services/payments/flutterwave.ts
+@@ -69,6 +69,19 @@ export function flutterwaveWebhookSecret(): string | undefined {
+   return trimmed && trimmed.length > 0 ? trimmed : undefined;
+ }
+ 
++/**
++ * Which environment variable supplied the webhook secret, without revealing
++ * the value. Exposed by /api/health: a deployment that carries only the
++ * Flutterwave-documented `FLW_SECRET_HASH` name used to look identical to one
++ * with nothing configured at all.
++ */
++export function flutterwaveWebhookSecretSource(): "FLW_WEBHOOK_HASH" | "FLW_SECRET_HASH" | null {
++  const env = getEnvSafe();
++  if (env.FLW_WEBHOOK_HASH?.trim()) return "FLW_WEBHOOK_HASH";
++  if (env.FLW_SECRET_HASH?.trim()) return "FLW_SECRET_HASH";
++  return null;
++}
++
+ function constantTimeEquals(a: string, b: string) {
+   const left = Buffer.from(a, "utf8");
+   const right = Buffer.from(b, "utf8");
+@@ -108,13 +121,16 @@ export function verifyFlutterwaveRequest(input: {
+   if (!secret) return { ok: false, scheme: "none" };
+ 
+   const verifHash = input.verifHash?.trim();
+-  if (verifHash) {
+-    // A present-but-wrong verif-hash never falls through to the HMAC path.
+-    return { ok: constantTimeEquals(verifHash, secret), scheme: "verif-hash" };
++  if (verifHash && constantTimeEquals(verifHash, secret)) {
++    return { ok: true, scheme: "verif-hash" };
+   }
+ 
+   const signature = (input.signature ?? input.signatureAlt ?? "").trim();
+   if (signature) {
++    // An account that sends BOTH headers can carry a stale/placeholder
++    // verif-hash next to a valid v4 signature. Falling back to the HMAC here is
++    // not a bypass - HMAC over the raw body is the stronger of the two checks,
++    // and a request with a wrong verif-hash and no signature still fails below.
+     const expected = createHmac("sha256", secret).update(input.rawBody, "utf8").digest("base64");
+     // Some gateways forward the digest as `sha256=<base64>`; strip the prefix.
+     const supplied = signature.startsWith("sha256=") ? signature.slice(7).trim() : signature;
+@@ -124,12 +140,19 @@ export function verifyFlutterwaveRequest(input: {
+   return { ok: false, scheme: "verif-hash" };
+ }
+ 
+-export async function verifyFlutterwaveTransaction(id: string | number) {
++export async function verifyFlutterwaveTransaction(id: string | number, timeoutMs = 8_000) {
+   const secret = getEnv().FLW_SECRET_KEY;
+   if (!secret) throw new Error("FLW_SECRET_KEY is not configured");
+   const { data } = await axios.get(`${FLW_API}/transactions/${id}/verify`, {
+     headers: { Authorization: `Bearer ${secret}` },
+-    timeout: 18_000,
++    /*
++     * Bounded well below the delivery budget (Flutterwave times out at 60s and
++     * Netlify caps a synchronous function at 60s): a hanging provider API must
++     * still leave the handler time to answer with a final status instead of
++     * dying without a response, which is what renders as
++     * "Response code: Not available" in the delivery log.
++     */
++    timeout: timeoutMs,
+   });
+   return data?.data as {
+     id: number;
