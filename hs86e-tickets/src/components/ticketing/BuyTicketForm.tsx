@@ -29,7 +29,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/account/session", { credentials: "include", cache: "no-store" })
+    fetch("/api/wallet/balance", { credentials: "include", cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { session?: { wallet?: { balanceMinor?: number } }; balanceMinor?: number; availableMinor?: number; wallet?: { balanceMinor?: number; availableMinor?: number } } | null) => {
         if (!active) return;
