@@ -3,6 +3,7 @@ import { z } from "zod";
 import { walletEnabled } from "@/lib/env";
 import { requireAccountSession, sessionUserId } from "@/lib/account-session";
 import { rateLimit } from "@/lib/rate-limit";
+import { notifyDepositSettled } from "@/lib/email/notifications";
 import { verifyFlutterwaveTransaction } from "@/services/payments/flutterwave";
 import {
   findDepositIntentByRef,
@@ -103,6 +104,20 @@ export async function POST(request: Request, context: { params: Promise<{ ref: s
       payload: { source: "return.verify", transaction_id: String(txId) },
     }).catch(() => {});
     await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
+
+    // Receipt email. Keyed by the deposit ref, so if the webhook also settles
+    // this same deposit only one of the two paths actually sends.
+    if (!result.duplicate) {
+      await notifyDepositSettled({
+        ref,
+        amountMinor: intent.amount_minor,
+        gatewayRef: `flw_${verified?.id ?? txId}`,
+        payerEmail: intent.payer_email ?? null,
+        payerName: intent.payer_name ?? null,
+        balanceAfterMinor: result.availableMinor ?? null,
+      });
+    }
+
     return NextResponse.json({ ref, status: "completed", duplicate: result.duplicate ?? false });
   } catch (err) {
     const message = err instanceof Error ? err.message : "unknown";

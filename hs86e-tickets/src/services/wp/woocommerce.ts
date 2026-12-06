@@ -256,7 +256,8 @@ export async function getOrder(orderId: number) {
     status: string;
     billing?: { email?: string; first_name?: string; last_name?: string; phone?: string };
     meta_data?: { key: string; value: unknown }[];
-    line_items?: { name: string; quantity: number }[];
+    // `total` is the line total in major units — used by receipt itemisation.
+    line_items?: { name: string; quantity: number; total?: string }[];
     total?: string;
     currency?: string;
   };

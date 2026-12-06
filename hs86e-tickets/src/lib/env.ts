@@ -69,7 +69,12 @@ const schema = z.object({
   SCAN_DEFAULT_EVENT_ID: optionalString,
   REVALIDATE_SECRET: optionalString,
   RESEND_API_KEY: optionalString,
+  /** Legacy sender name; EMAIL_FROM wins when both are set. */
   RESEND_FROM: optionalString,
+  /** Transactional sender, e.g. `HS86E Tickets <tickets@hotsince86ent.com>`. */
+  EMAIL_FROM: optionalString,
+  /** Reply-To for receipts (replies are otherwise unmonitored). */
+  EMAIL_REPLY_TO: optionalString,
 
   /** WooCommerce product category slug that holds event tickets. Empty = auto-detect FooEvents products. */
   WC_CATEGORY_SLUG: optionalString,
@@ -132,6 +137,8 @@ export function getEnv(): AppEnv {
     REVALIDATE_SECRET: process.env.REVALIDATE_SECRET,
     RESEND_API_KEY: process.env.RESEND_API_KEY,
     RESEND_FROM: process.env.RESEND_FROM,
+    EMAIL_FROM: process.env.EMAIL_FROM,
+    EMAIL_REPLY_TO: process.env.EMAIL_REPLY_TO,
     WC_CATEGORY_SLUG: process.env.WC_CATEGORY_SLUG,
     WC_INCLUDE_ALL_PRODUCTS: process.env.WC_INCLUDE_ALL_PRODUCTS,
     EMAIL_VERIFICATION_REQUIRED: process.env.EMAIL_VERIFICATION_REQUIRED,

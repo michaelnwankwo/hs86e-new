@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { notifyDepositSettled, notifyOrderSettled } from "@/lib/email/notifications";
 import { isDemoMode } from "@/lib/env";
+import { ensureIssuedTickets } from "@/services/tickets/issue";
 import { verifyFlutterwaveRequest, verifyFlutterwaveTransaction } from "@/services/payments/flutterwave";
 import {
   findDepositIntentByRef,
@@ -265,6 +267,18 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
         ms: Date.now() - started,
       });
       await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
+
+      // Receipt email: claimed by deposit ref (idempotent) and never throws, so
+      // a mail outage can never turn a settled deposit into a 500 + retry loop.
+      await notifyDepositSettled({
+        ref: result.ref ?? txRef,
+        amountMinor: intent.amount_minor,
+        gatewayRef: `flw_${tx?.id ?? txId}`,
+        payerEmail: intent.payer_email ?? null,
+        payerName: intent.payer_name ?? null,
+        balanceAfterMinor: result.availableMinor ?? null,
+      });
+
       return reply({ received: true, kind: "deposit", ref: result.ref, duplicate: result.duplicate ?? false }, 200);
     }
 
@@ -304,6 +318,18 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
     await completeOrder(orderId, `flw_${tx?.id ?? txId}`);
     log("settled", { route, eventId, orderId, ms: Date.now() - started });
     await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
+
+    // Mint passes here (not only on the success page) so the delivery email can
+    // include every QR even when the buyer closes the tab after paying.
+    await ensureIssuedTickets(orderId).catch((err) => {
+      log("issue_failed", { route, orderId, error: err instanceof Error ? err.message : "unknown" });
+    });
+    await notifyOrderSettled({
+      orderId,
+      paymentRef: `flw_${tx?.id ?? txId}`,
+      channel: "flutterwave",
+    });
+
     return reply({ received: true, kind: "order", orderId }, 200);
   } catch (err) {
     const message = err instanceof Error ? err.message : "unknown";

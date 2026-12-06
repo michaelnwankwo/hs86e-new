@@ -5,6 +5,7 @@ import { appUrl, hasFlutterwave, hasStripe, hasWooCommerce, isDemoMode, walletEn
 import { requireAccountSession, sessionUserId } from "@/lib/account-session";
 import { CheckoutError, safeDetail, upstreamStatus } from "@/lib/checkout-error";
 import { normalizeCurrency, parseDecimalAmount, roundMoney } from "@/lib/currency";
+import { notifyOrderSettled } from "@/lib/email/notifications";
 import { debitWalletForOrder } from "@/lib/wallet/store";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
 import { getEvent } from "@/services/catalog";
@@ -43,6 +44,13 @@ const FLUTTERWAVE_CURRENCIES = new Set([
 ]);
 
 const NO_STORE = { "Cache-Control": "no-store, max-age=0" } as const;
+
+/**
+ * Checkout settles, mints passes and now hands off receipts/ticket emails
+ * inside the request; the extra headroom keeps a slow mail provider from
+ * turning an already-paid order into a platform timeout.
+ */
+export const maxDuration = 60;
 
 type PendingOrder = { id: number; orderKey: string; currency?: string; total?: string; status?: string };
 
@@ -96,7 +104,7 @@ function orderFailure(error: unknown): CheckoutError {
  * never be lost to a minting hiccup, so pass issuance failures are logged and
  * retried by /api/tickets on the success page instead of failing the response.
  */
-async function finalizeOrder(order: PendingOrder, paymentRef: string, requestId: string) {
+async function finalizeOrder(order: PendingOrder, paymentRef: string, requestId: string, channel: string) {
   try {
     await completeOrder(order.id, paymentRef);
   } catch (error) {
@@ -113,6 +121,10 @@ async function finalizeOrder(order: PendingOrder, paymentRef: string, requestId:
   } catch (error) {
     console.error(`[hs86e] checkout ${requestId} order ${order.id} paid but pass issuance failed:`, error);
   }
+  // Receipt + ticket delivery happen here, server-side, at settlement time —
+  // never from the success page. Both are idempotent and non-throwing: an email
+  // problem must not fail a checkout whose money already moved.
+  await notifyOrderSettled({ orderId: order.id, paymentRef, channel });
 }
 
 export async function POST(request: Request) {
@@ -327,7 +339,7 @@ async function handleCheckout(request: Request, requestId: string) {
 
   // Free tier: complete immediately, no gateway.
   if (amount === 0) {
-    await finalizeOrder(order, `free_${order.id}`, requestId);
+    await finalizeOrder(order, `free_${order.id}`, requestId, "free");
     return NextResponse.json(
       {
         orderId: order.id,
@@ -398,7 +410,7 @@ async function handleCheckout(request: Request, requestId: string) {
       throw new CheckoutError(known.status, known.code, known.message, `wallet=${failure} order=${order.id}`);
     }
 
-    await finalizeOrder(order, `wallet:${order.id}`, requestId);
+    await finalizeOrder(order, `wallet:${order.id}`, requestId, "wallet");
     return NextResponse.json(
       {
         orderId: order.id,

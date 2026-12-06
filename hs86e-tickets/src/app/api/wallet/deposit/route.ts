@@ -6,7 +6,7 @@ import { requireAccountSession, sessionUserId } from "@/lib/account-session";
 import { rateLimit } from "@/lib/rate-limit";
 import { MAX_DEPOSIT_MINOR, MIN_DEPOSIT_MINOR } from "@/lib/wallet/money";
 import { mintWalletRef } from "@/lib/wallet/idempotency";
-import { createDepositIntent } from "@/lib/wallet/store";
+import { createDepositIntent, setDepositPayer } from "@/lib/wallet/store";
 
 export const dynamic = "force-dynamic";
 
@@ -40,6 +40,15 @@ export async function POST(request: Request) {
     if (!intent.ok) {
       return NextResponse.json({ error: intent.error ?? "Could not create deposit intent" }, { status: 409 });
     }
+
+    // The settlement webhook has no session, so the receipt address is stored
+    // with the intent now. Best-effort: never blocks the top-up.
+    await setDepositPayer(ref, {
+      email: auth.session.user.email,
+      name: auth.session.user.name,
+    }).catch((err) => {
+      console.warn("[hs86e] could not store deposit payer contact:", err instanceof Error ? err.message : err);
+    });
 
     const origin = appUrl();
     const secret = getEnv().FLW_SECRET_KEY;

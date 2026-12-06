@@ -152,11 +152,26 @@ export async function findDepositIntentByRef(ref: string) {
   if (!db) throw new Error("supabase_not_configured");
   const { data, error } = await db
     .from("deposit_intents")
-    .select("id, wallet_id, amount_minor, ref, status, expires_at, gateway_ref")
+    .select("id, wallet_id, amount_minor, ref, status, expires_at, gateway_ref, payer_email, payer_name")
     .eq("ref", ref)
     .maybeSingle();
   if (error) throw new Error(`intent_lookup failed: ${error.message}`);
   return data;
+}
+
+/**
+ * Capture who paid for a deposit intent, so the settlement webhook (which has
+ * no user session) can address the receipt. Written when the intent is created.
+ * Best-effort: a failure here must not stop the deposit from starting.
+ */
+export async function setDepositPayer(ref: string, input: { email?: string | null; name?: string | null }) {
+  const db = supabaseAdmin();
+  if (!db) throw new Error("supabase_not_configured");
+  const { error } = await db
+    .from("deposit_intents")
+    .update({ payer_email: input.email ?? null, payer_name: input.name ?? null })
+    .eq("ref", ref);
+  if (error) throw new Error(`deposit_payer_update failed: ${error.message}`);
 }
 
 export async function recordProviderEvent(input: { provider: string; eventId: string; signatureOk: boolean; payload: unknown }) {

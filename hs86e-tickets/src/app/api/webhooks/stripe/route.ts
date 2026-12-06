@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { notifyOrderSettled } from "@/lib/email/notifications";
 import { isDemoMode } from "@/lib/env";
 import { completeDemoOrder } from "@/services/demo/store";
 import { constructStripeEvent } from "@/services/payments/stripe";
@@ -55,5 +56,8 @@ async function handlePost(request: Request) {
 
   await completeOrder(orderId, event.id);
   await ensureIssuedTickets(orderId);
+  // Receipt + ticket delivery. Idempotent per order and non-throwing, so a
+  // Stripe redelivery can never duplicate an email or fail a settled payment.
+  await notifyOrderSettled({ orderId, paymentRef: event.id, channel: "stripe" });
   return NextResponse.json({ received: true });
 }
