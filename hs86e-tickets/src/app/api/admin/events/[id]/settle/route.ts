@@ -20,19 +20,20 @@ export async function POST(
 
   const { id } = await context.params;
   const body = (await req.json().catch(() => ({}))) as { action?: string };
-  if (body.action !== "approve" && body.action !== "reject") {
+  if (body.action !== "approve" && body.action !== "reject" && body.action !== "remove") {
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });
   }
 
   const db = supabaseAdmin();
   if (!db) return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
 
+  if (body.action === "remove") {
+    const { error: delErr } = await db.from("event_submissions").delete().eq("id", id);
+    if (delErr) return NextResponse.json({ error: delErr.message }, { status: 500 });
+    return NextResponse.json({ ok: true, status: "removed" });
+  }
   const nextStatus = body.action === "approve" ? "approved" : "rejected";
-  const { error } = await db
-    .from("event_submissions")
-    .update({ status: nextStatus })
-    .eq("id", id);
-
+  const { error } = await db.from("event_submissions").update({ status: nextStatus }).eq("id", id);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ ok: true, status: nextStatus });
 }

@@ -31,10 +31,10 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
     let active = true;
     fetch("/api/wallet")
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { wallet?: { availableMinor?: number } } | null) => {
+      .then((data: { balanceMinor?: number; availableMinor?: number; wallet?: { availableMinor?: number } } | null) => {
         if (!active) return;
         if (typeof data?.wallet?.availableMinor === "number") {
-          setWalletBalanceMinor(data.wallet.availableMinor);
+          setWalletBalanceMinor(Number(data?.balanceMinor ?? data?.availableMinor ?? data?.wallet?.availableMinor));
         }
         setWalletChecked(true);
       })
@@ -185,7 +185,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
             }`}
           >
             Flutterwave
-            <span className="mt-1 block text-[10px] uppercase tracking-wider">NGN · USSD</span>
+            <span className="mt-1 block text-[10px] uppercase tracking-wider">NGN Â· USSD</span>
           </button>
           <button
             type="button"
@@ -221,8 +221,8 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
           </div>
           <span className="mt-1 block text-[10px] uppercase tracking-wider text-ink-dim">
             {walletBalanceMinor !== null && walletBalanceMinor < Math.round(total * 100)
-              ? "Insufficient balance — top up in Wallet"
-              : "Instant ticket issuance · No redirect"}
+              ? "Insufficient balance â€” top up in Wallet"
+              : "Instant ticket issuance Â· No redirect"}
           </span>
         </button>
       </div>
@@ -240,7 +240,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
         }
       >
         {busy
-          ? "Opening checkout…"
+          ? "Opening checkoutâ€¦"
           : total === 0
             ? "GET TICKETS"
             : gateway === "wallet"
@@ -248,7 +248,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
               : `Pay ${formatMoney(total, event.currency)}`}
       </Button>
       <p className="text-center text-[11px] text-ink-dim">
-        Guest checkout. Your Ticket ID and Order ID are sent to the email used at checkout. Payment is confirmed by webhook — never on redirect.
+        Guest checkout. Your Ticket ID and Order ID are sent to the email used at checkout. Payment is confirmed by webhook â€” never on redirect.
       </p>
     </form>
   );

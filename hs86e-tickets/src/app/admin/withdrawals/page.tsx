@@ -32,7 +32,7 @@ interface EventRow {
 }
 
 function formatNaira(minor: number): string {
-  return `₦${Math.round(minor / 100).toLocaleString("en-NG")}`;
+  return `â‚¦${Math.round(minor / 100).toLocaleString("en-NG")}`;
 }
 
 export default function AdminWithdrawalsPage() {
@@ -101,7 +101,7 @@ export default function AdminWithdrawalsPage() {
     }
   }
 
-  async function handleSettleEvent(id: string, action: "approve" | "reject") {
+  async function handleSettleEvent(id: string, action: "approve" | "reject" | "remove") {
     setBusyId(id);
     setError(null);
     setNotice(null);
@@ -236,7 +236,7 @@ export default function AdminWithdrawalsPage() {
                         <span className="text-xs text-ink-muted">(fee {formatNaira(row.fee_minor)})</span>
                         <span className="rounded-full border border-gold/20 px-2 py-0.5 text-xs uppercase text-gold">{row.status}</span>
                       </div>
-                      <p className="text-ink-muted">{row.account_name} · {row.bank_name} ({row.account_number})</p>
+                      <p className="text-ink-muted">{row.account_name} Â· {row.bank_name} ({row.account_number})</p>
                       <p className="text-xs text-ink-muted">{row.public_id}</p>
                     </div>
                     {row.status === "reserved" && (
@@ -264,16 +264,19 @@ export default function AdminWithdrawalsPage() {
                       <span className="font-semibold text-ink">{ev.title}</span>
                       <span className="rounded-full border border-gold/20 px-2 py-0.5 text-xs uppercase text-gold">{ev.status}</span>
                     </div>
-                    <p className="text-ink-muted">{ev.category ?? "Event"} · {ev.venue_name ?? "TBA"} · {ev.city ?? ""}</p>
+                    <p className="text-ink-muted">{ev.category ?? "Event"} Â· {ev.venue_name ?? "TBA"} Â· {ev.city ?? ""}</p>
                     <p className="text-xs text-ink-muted">{new Date(ev.starts_at).toLocaleString()}</p>
                   </div>
-                  {(ev.status === "pending" || ev.status === "submitted") && (
+                  {true && (
                     <div className="flex flex-wrap gap-2">
                       <button type="button" disabled={busyId === ev.id} onClick={() => void handleSettleEvent(ev.id, "approve")} className="min-h-10 rounded-xl bg-gold px-4 text-xs font-semibold text-surface hover:opacity-90 disabled:opacity-50">
                         {busyId === ev.id ? "Working..." : "Approve"}
                       </button>
                       <button type="button" disabled={busyId === ev.id} onClick={() => void handleSettleEvent(ev.id, "reject")} className="min-h-10 rounded-xl border border-red-500/30 px-4 text-xs text-red-400 hover:border-red-500/50 hover:text-red-300 disabled:opacity-50">
                         Reject
+                      </button>
+                      <button type="button" disabled={busyId === ev.id} onClick={() => { if (window.confirm("Remove this event?")) void handleSettleEvent(ev.id, "remove"); }} className="min-h-10 rounded-xl border border-red-500/30 px-4 text-xs text-red-400 hover:border-red-500/50 hover:text-red-300 disabled:opacity-50">
+                        Remove
                       </button>
                     </div>
                   )}
