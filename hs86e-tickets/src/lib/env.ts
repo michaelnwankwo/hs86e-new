@@ -47,6 +47,8 @@ const schema = z.object({
 
   FLW_SECRET_KEY: optionalString,
   FLW_WEBHOOK_HASH: optionalString,
+  /** Alias for FLW_WEBHOOK_HASH - the name Flutterwave's own webhook samples use. */
+  FLW_SECRET_HASH: optionalString,
   NEXT_PUBLIC_FLW_PUBLIC_KEY: optionalString,
 
   SCAN_STAFF_PIN: optionalString,
@@ -120,6 +122,7 @@ export function getEnv(): AppEnv {
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     FLW_SECRET_KEY: process.env.FLW_SECRET_KEY,
     FLW_WEBHOOK_HASH: process.env.FLW_WEBHOOK_HASH,
+    FLW_SECRET_HASH: process.env.FLW_SECRET_HASH,
     NEXT_PUBLIC_FLW_PUBLIC_KEY: process.env.NEXT_PUBLIC_FLW_PUBLIC_KEY,
     SCAN_STAFF_PIN: process.env.SCAN_STAFF_PIN,
     SCAN_STAFF_PIN_HASH: process.env.SCAN_STAFF_PIN_HASH,

@@ -35,6 +35,15 @@ const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   devIndicators: false,
+  /*
+   * Flutterwave treats a redirect as a failed webhook delivery, and Next.js
+   * answers `/api/webhooks/flutterwave-wallet/` with a 308 by default - a
+   * trailing slash in the dashboard URL then shows "Response code: Not
+   * available" forever. Disabling the automatic redirect lets middleware
+   * resolve webhook paths in place (rewrite -> 200) while keeping the 308 for
+   * ordinary pages.
+   */
+  skipTrailingSlashRedirect: true,
   images: {
     formats: ["image/avif", "image/webp"],
     dangerouslyAllowSVG: false,

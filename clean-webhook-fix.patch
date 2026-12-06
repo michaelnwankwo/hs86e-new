@@ -1,0 +1,837 @@
+diff --git a/hs86e-tickets/next.config.mjs b/hs86e-tickets/next.config.mjs
+index d9a4666..4802a72 100644
+--- a/hs86e-tickets/next.config.mjs
++++ b/hs86e-tickets/next.config.mjs
+@@ -35,6 +35,15 @@ const nextConfig = {
+   reactStrictMode: true,
+   poweredByHeader: false,
+   devIndicators: false,
++  /*
++   * Flutterwave treats a redirect as a failed webhook delivery, and Next.js
++   * answers `/api/webhooks/flutterwave-wallet/` with a 308 by default - a
++   * trailing slash in the dashboard URL then shows "Response code: Not
++   * available" forever. Disabling the automatic redirect lets middleware
++   * resolve webhook paths in place (rewrite -> 200) while keeping the 308 for
++   * ordinary pages.
++   */
++  skipTrailingSlashRedirect: true,
+   images: {
+     formats: ["image/avif", "image/webp"],
+     dangerouslyAllowSVG: false,
+diff --git a/hs86e-tickets/src/app/api/health/route.ts b/hs86e-tickets/src/app/api/health/route.ts
+index fb9e840..00c9a3e 100644
+--- a/hs86e-tickets/src/app/api/health/route.ts
++++ b/hs86e-tickets/src/app/api/health/route.ts
+@@ -1,5 +1,6 @@
+ import { NextResponse } from "next/server";
+-import { getEnvIssues, getEnvSafe, hasFooEventsAuth, hasScanSecret, hasWooCommerce, isDemoMode } from "@/lib/env";
++import { getEnvIssues, getEnvSafe, hasFooEventsAuth, hasScanSecret, hasWooCommerce, isDemoMode, walletEnabled } from "@/lib/env";
++import { flutterwaveWebhookSecret } from "@/services/payments/flutterwave";
+ 
+ export const dynamic = "force-dynamic";
+ 
+@@ -17,6 +18,10 @@ export async function GET() {
+     fooevents: hasFooEventsAuth(),
+     stripe: Boolean(env.STRIPE_SECRET_KEY),
+     flutterwave: Boolean(env.FLW_SECRET_KEY),
++    /** Webhook secret configured? A missing hash makes every delivery 503 (not 401). */
++    flutterwaveWebhook: flutterwaveWebhookSecret() ? "configured" : "missing",
++    flutterwaveWebhookSchemes: ["verif-hash", "flutterwave-signature"],
++    wallet: walletEnabled(),
+     scanAuth: hasScanSecret(),
+   });
+ }
+diff --git a/hs86e-tickets/src/app/api/webhooks/flutterwave-wallet/route.ts b/hs86e-tickets/src/app/api/webhooks/flutterwave-wallet/route.ts
+index 918d1a9..86048b9 100644
+--- a/hs86e-tickets/src/app/api/webhooks/flutterwave-wallet/route.ts
++++ b/hs86e-tickets/src/app/api/webhooks/flutterwave-wallet/route.ts
+@@ -1,169 +1,62 @@
+ import { NextResponse } from "next/server";
+-import { walletEnabled, getEnv } from "@/lib/env";
+-import { verifyFlutterwaveHash, verifyFlutterwaveTransaction } from "@/services/payments/flutterwave";
+-import {
+-  findDepositIntentByRef,
+-  recordProviderEvent,
+-  settleDeposit,
+-  markProviderEvent,
+-} from "@/lib/wallet/store";
++import { flutterwaveWebhookSecret } from "@/services/payments/flutterwave";
++import { handleFlutterwaveWebhook } from "@/lib/payments/flw-webhook";
+ 
+ export const dynamic = "force-dynamic";
++export const runtime = "nodejs";
++export const maxDuration = 60;
+ 
+ /**
+- * Flutterwave wallet deposit webhook - hardened.
++ * Flutterwave webhook - wallet deposits AND ticket orders.
+  *
+- * Contract for Flutterwave delivery retries:
+- *   401  only for genuinely invalid verif-hash (their retry WILL stop attack loops that way;
+- *        invalid requests never mutate state beyond a signature_ok=false inbox row, best effort).
+- *   200  acknowledged: settled, duplicate replay, or DETERMINISTIC non-retryable outcome
+- *        (unsupported event, status mismatch, amount/currency mismatch, unknown intent,
+- *        wallet disabled, frozen). These are recorded in provider_events as "ignored".
+- *   400  signed, but the payload shape is unusable (bad JSON / no transaction id / no event).
+- *   500  infrastructure fault (Supabase/Flutterwave API) - Flutterwave's retry IS wanted here.
++ * Flutterwave accounts have one webhook URL, so this route and
++ * `/api/webhooks/flutterwave` both delegate to the same dispatcher; whichever
++ * URL is configured in the dashboard settles either kind of `tx_ref`.
+  *
+- * Settlement is replay-safe end to end: provider_events unique(provider,event_id)
+- * inbox-before-ack, and hs86e_settle_deposit locks the intent row and returns
+- * duplicate=true on completed intents.
++ * Delivery requirements handled here:
++ *   - HTTP 200 only; ANY 3xx/4xx/5xx is a failed delivery and is retried
++ *     (the reason a trailing-slash or http:// URL shows "Response code:
++ *     Not available" forever - the 308 never becomes a final response).
++ *   - Signature: v3 `verif-hash` or v4 `flutterwave-signature` (HMAC-SHA256).
++ *   - Replay-safe: `provider_events` unique(provider, event_id) inbox plus the
++ *     row-locked `hs86e_settle_deposit` RPC, so a resent webhook never
++ *     double-credits a wallet.
+  */
+-
+-const MAX_BODY_BYTES = 262_144; // 256 KB - FLW event payloads are tiny; bigger means trouble
+-const REF_PREFIX = "WLT-DEPOSIT-";
+-
+-type WebhookEnvelope = { event?: string; data?: { id?: number | string; tx_ref?: string } };
+-
+-function log(outcome: string, fields: Record<string, unknown> = {}) {
+-  // One-line structured diagnostic, grep-friendly, NEVER logs secrets/hashes.
+-  console.log(JSON.stringify({ ns: "wallet-webhook", outcome, ...fields }));
+-}
+-
+ export async function POST(request: Request) {
+-  // ---- 1. Signature gate (verif-hash never logged; trimmed both sides) ----
+-  const hash = (request.headers.get("verif-hash") ?? "").trim();
+-  const signatureOk = verifyFlutterwaveHash(hash || null);
+-
+-  // ---- 2. Read the raw body ONCE (size-capped), parse defensively ----
+-  let rawText = "";
+-  let body: WebhookEnvelope | null = null;
+   try {
+-    rawText = await request.text();
+-  } catch {
+-    rawText = "";
+-  }
+-  if (rawText.length > MAX_BODY_BYTES) {
+-    log("body_too_large", { size: rawText.length });
+-    return NextResponse.json({ error: "Request body too large" }, { status: 400 });
+-  }
+-  if (rawText) {
+-    try {
+-      body = JSON.parse(rawText) as WebhookEnvelope;
+-    } catch {
+-      log("body_parse_failed", { size: rawText.length });
+-      return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+-    }
+-  }
+-  const txId = body?.data?.id ?? null;
+-  const eventName = String(body?.event ?? "").toLowerCase();
+-  const candidateEventId = txId != null ? `flw-${txId}` : null;
+-
+-  // ---- 3. Signature rejected? Best-effort security inbox, then stop ----
+-  if (!signatureOk) {
+-    log("rejected_signature", {
+-      suppliedLen: hash.length,
+-      expectedConfigured: Boolean(getEnv().FLW_WEBHOOK_HASH),
+-      candidate: candidateEventId ?? "none",
+-    });
+-    if (candidateEventId) {
+-      try {
+-        await recordProviderEvent({ provider: "flutterwave", eventId: candidateEventId, signatureOk: false, payload: body ?? {} });
+-        await markProviderEvent(candidateEventId, "flutterwave", "ignored", "bad_signature");
+-      } catch {
+-        // inbox is best-effort on unsigned traffic
+-      }
+-    }
+-    return NextResponse.json({ error: "Invalid verif-hash" }, { status: 401 });
+-  }
+-
+-  // ---- 4. Inbox BEFORE any settlement (idempotent; infra fault = retry wanted) ----
+-  if (candidateEventId) {
+-    try {
+-      await recordProviderEvent({ provider: "flutterwave", eventId: candidateEventId, signatureOk: true, payload: body ?? {} });
+-    } catch (err) {
+-      const message = err instanceof Error ? err.message : "unknown";
+-      log("inbox_unavailable", { eventId: candidateEventId, error: message });
+-      return NextResponse.json({ error: "Webhook inbox unavailable" }, { status: 500 });
+-    }
+-  }
+-
+-  // ---- 5. Event-type gate ----
+-  if (!eventName) {
+-    log("missing_event", { eventId: candidateEventId });
+-    return NextResponse.json({ error: "Missing event type" }, { status: 400 });
+-  }
+-  if (eventName !== "charge.completed") {
+-    log("ignored_event", { eventId: candidateEventId, event: eventName });
+-    if (candidateEventId) {
+-      await markProviderEvent(candidateEventId, "flutterwave", "ignored", `unsupported_event:${eventName}`).catch(() => {});
+-    }
+-    return NextResponse.json({ received: true, ignored: true, reason: "unsupported_event" }, { status: 200 });
+-  }
+-  if (txId == null || !candidateEventId) {
+-    log("missing_transaction_id", {});
+-    return NextResponse.json({ error: "Missing transaction id" }, { status: 400 });
++    return await handleFlutterwaveWebhook(request, "webhooks/flutterwave-wallet");
++  } catch (err) {
++    console.error("[hs86e] flutterwave-wallet webhook recovered from unexpected failure:", err);
++    return NextResponse.json({ error: "Webhook processing failed" }, { status: 500 });
+   }
+-  const eventId = candidateEventId;
+-
+-  try {
+-    // ---- 6. Server-side re-verification with Flutterwave (payload is never trusted) ----
+-    const verified = await verifyFlutterwaveTransaction(txId);
+-    const status = String(verified?.status ?? "").toLowerCase();
+-    const txRef = String(verified?.tx_ref ?? "");
+-
+-    if (status !== "successful" || !txRef.startsWith(REF_PREFIX)) {
+-      log("ignored_status_or_ref", { eventId, status, txRef });
+-      await markProviderEvent(eventId, "flutterwave", "ignored", `status:${status}`).catch(() => {});
+-      return NextResponse.json({ received: true, ignored: true, reason: "status_or_ref" }, { status: 200 });
+-    }
+-
+-    const intent = await findDepositIntentByRef(txRef);
+-    if (!intent) {
+-      log("intent_not_found", { eventId, ref: txRef });
+-      await markProviderEvent(eventId, "flutterwave", "ignored", "intent_not_found").catch(() => {});
+-      return NextResponse.json({ received: true, ignored: true, reason: "intent_not_found" }, { status: 200 });
+-    }
++}
+ 
+-    const expectedKobo = Math.round(Number(verified.amount) * 100);
+-    const currencyOk = String(verified.currency ?? "").toUpperCase() === "NGN";
+-    if (!currencyOk || expectedKobo !== intent.amount_minor) {
+-      log("intent_mismatch", { eventId, expected: intent.amount_minor, actual: expectedKobo, currency: verified.currency });
+-      await markProviderEvent(eventId, "flutterwave", "ignored", `mismatch:${expectedKobo}vs${intent.amount_minor}:${verified.currency}`).catch(() => {});
+-      return NextResponse.json({ received: true, ignored: true, reason: "amount_or_currency_mismatch" }, { status: 200 });
+-    }
++/**
++ * Diagnostic probe. Flutterwave only POSTs, but a GET/HEAD here must answer 200
++ * (not 405) so a URL check in the dashboard, an uptime monitor or `curl` proves
++ * the route exists and is reachable before blaming the payload.
++ */
++function probe() {
++  return NextResponse.json(
++    {
++      ok: true,
++      service: "flutterwave-webhook",
++      accepts: ["POST"],
++      signature: flutterwaveWebhookSecret() ? "configured" : "missing",
++      signatureSchemes: ["verif-hash", "flutterwave-signature"],
++      canonicalUrl: "/api/webhooks/flutterwave-wallet",
++    },
++    { status: 200, headers: { "cache-control": "no-store", "x-hs86e-webhook": "flutterwave" } },
++  );
++}
+ 
+-    if (!walletEnabled()) {
+-      log("frozen_or_disabled", { eventId });
+-      await markProviderEvent(eventId, "flutterwave", "ignored", "wallet_disabled").catch(() => {});
+-      return NextResponse.json({ received: true, frozen: true }, { status: 200 });
+-    }
++export async function GET() {
++  return probe();
++}
+ 
+-    // ---- 7. Settle (row-locked; replay = duplicate:true) ----
+-    const result = await settleDeposit(intent.id, `flw_${verified.id}`);
+-    if (!result.ok) {
+-      log("settle_failed", { eventId, error: result.error });
+-      await markProviderEvent(eventId, "flutterwave", "failed", result.error ?? "settle_failed").catch(() => {});
+-      return NextResponse.json({ error: result.error ?? "Settlement failed" }, { status: 500 });
+-    }
+-    log("settled", { eventId, duplicate: Boolean(result.duplicate), ref: result.ref });
+-    await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
+-    return NextResponse.json({ received: true, ref: result.ref, duplicate: result.duplicate ?? false }, { status: 200 });
+-  } catch (err) {
+-    const message = err instanceof Error ? err.message : "unknown";
+-    log("error", { eventId, error: message });
+-    try {
+-      await markProviderEvent(eventId, "flutterwave", "failed", message.slice(0, 200)).catch(() => {});
+-    } catch {
+-      // inbox is best-effort on the way out
+-    }
+-    return NextResponse.json({ error: "Wallet webhook processing failed" }, { status: 500 });
+-  }
++export async function HEAD() {
++  return new NextResponse(null, {
++    status: 200,
++    headers: { "cache-control": "no-store", "x-hs86e-webhook": "flutterwave" },
++  });
+ }
+diff --git a/hs86e-tickets/src/app/api/webhooks/flutterwave/route.ts b/hs86e-tickets/src/app/api/webhooks/flutterwave/route.ts
+index fa31863..cc65ca8 100644
+--- a/hs86e-tickets/src/app/api/webhooks/flutterwave/route.ts
++++ b/hs86e-tickets/src/app/api/webhooks/flutterwave/route.ts
+@@ -1,58 +1,37 @@
+ import { NextResponse } from "next/server";
+-import { isDemoMode } from "@/lib/env";
+-import { completeDemoOrder } from "@/services/demo/store";
+-import { verifyFlutterwaveHash, verifyFlutterwaveTransaction } from "@/services/payments/flutterwave";
+-import { completeOrder, getOrder } from "@/services/wp/woocommerce";
+-import { ensureIssuedTickets } from "@/services/tickets/issue";
++import { handleFlutterwaveWebhook } from "@/lib/payments/flw-webhook";
+ 
+ export const dynamic = "force-dynamic";
+-
++export const runtime = "nodejs";
++export const maxDuration = 60;
++
++/**
++ * Flutterwave webhook - legacy ticket-order URL.
++ *
++ * Kept so an existing dashboard URL keeps working, but it no longer rejects
++ * wallet top-ups: it delegates to the same dispatcher as
++ * `/api/webhooks/flutterwave-wallet`, which routes by `tx_ref`
++ * (`hs86e-<orderId>-…` = order, `WLT-DEPOSIT-…` = wallet).
++ */
+ export async function POST(request: Request) {
+   try {
+-    return await handlePost(request);
++    return await handleFlutterwaveWebhook(request, "webhooks/flutterwave");
+   } catch (err) {
+     console.error("[hs86e] /api/webhooks/flutterwave recovered from unexpected failure:", err);
+     return NextResponse.json({ error: "Webhook processing failed" }, { status: 500 });
+   }
+ }
+ 
+-async function handlePost(request: Request) {
+-  const hash = request.headers.get("verif-hash");
+-  if (!verifyFlutterwaveHash(hash)) {
+-    return NextResponse.json({ error: "Invalid verif-hash" }, { status: 401 });
+-  }
+-
+-  const body = (await request.json().catch(() => null)) as {
+-    data?: { id?: number; tx_ref?: string; amount?: number; currency?: string; status?: string };
+-    event?: string;
+-  } | null;
+-
+-  const txId = body?.data?.id;
+-  if (!txId) {
+-    return NextResponse.json({ error: "Missing transaction id" }, { status: 400 });
+-  }
+-
+-  const verified = await verifyFlutterwaveTransaction(txId);
+-  if (!verified || String(verified.status).toLowerCase() !== "successful") {
+-    return NextResponse.json({ error: "Transaction not successful" }, { status: 400 });
+-  }
+-
+-  const orderId = Number(verified.meta?.order_id || String(verified.tx_ref).split("-")[1]);
+-  if (!Number.isFinite(orderId)) {
+-    return NextResponse.json({ error: "Unable to resolve order" }, { status: 400 });
+-  }
+-
+-  if (isDemoMode()) {
+-    completeDemoOrder(orderId, `flw_${verified.id}`);
+-    return NextResponse.json({ received: true, demo: true });
+-  }
+-
+-  const order = await getOrder(orderId);
+-  const expected = Number(order.total);
+-  if (Number.isFinite(expected) && Math.abs(expected - Number(verified.amount)) > 0.5) {
+-    return NextResponse.json({ error: "Amount mismatch" }, { status: 400 });
+-  }
++export async function GET() {
++  return NextResponse.json(
++    { ok: true, service: "flutterwave-webhook", accepts: ["POST"], canonicalUrl: "/api/webhooks/flutterwave" },
++    { status: 200, headers: { "cache-control": "no-store", "x-hs86e-webhook": "flutterwave" } },
++  );
++}
+ 
+-  await completeOrder(orderId, `flw_${verified.id}`);
+-  return NextResponse.json({ received: true });
++export async function HEAD() {
++  return new NextResponse(null, {
++    status: 200,
++    headers: { "cache-control": "no-store", "x-hs86e-webhook": "flutterwave" },
++  });
+ }
+diff --git a/hs86e-tickets/src/lib/env.ts b/hs86e-tickets/src/lib/env.ts
+index 2818733..66d3cdc 100644
+--- a/hs86e-tickets/src/lib/env.ts
++++ b/hs86e-tickets/src/lib/env.ts
+@@ -47,6 +47,8 @@ const schema = z.object({
+ 
+   FLW_SECRET_KEY: optionalString,
+   FLW_WEBHOOK_HASH: optionalString,
++  /** Alias for FLW_WEBHOOK_HASH - the name Flutterwave's own webhook samples use. */
++  FLW_SECRET_HASH: optionalString,
+   NEXT_PUBLIC_FLW_PUBLIC_KEY: optionalString,
+ 
+   SCAN_STAFF_PIN: optionalString,
+@@ -120,6 +122,7 @@ export function getEnv(): AppEnv {
+     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
+     FLW_SECRET_KEY: process.env.FLW_SECRET_KEY,
+     FLW_WEBHOOK_HASH: process.env.FLW_WEBHOOK_HASH,
++    FLW_SECRET_HASH: process.env.FLW_SECRET_HASH,
+     NEXT_PUBLIC_FLW_PUBLIC_KEY: process.env.NEXT_PUBLIC_FLW_PUBLIC_KEY,
+     SCAN_STAFF_PIN: process.env.SCAN_STAFF_PIN,
+     SCAN_STAFF_PIN_HASH: process.env.SCAN_STAFF_PIN_HASH,
+diff --git a/hs86e-tickets/src/lib/payments/flw-webhook.ts b/hs86e-tickets/src/lib/payments/flw-webhook.ts
+new file mode 100644
+index 0000000..2b9fe66
+--- /dev/null
++++ b/hs86e-tickets/src/lib/payments/flw-webhook.ts
+@@ -0,0 +1,264 @@
++import { NextResponse } from "next/server";
++import { isDemoMode } from "@/lib/env";
++import { verifyFlutterwaveRequest, verifyFlutterwaveTransaction } from "@/services/payments/flutterwave";
++import {
++  findDepositIntentByRef,
++  markProviderEvent,
++  recordProviderEvent,
++  settleDeposit,
++} from "@/lib/wallet/store";
++
++/**
++ * Shared Flutterwave webhook dispatcher.
++ *
++ * WHY THIS EXISTS
++ * ---------------
++ * A Flutterwave account has exactly ONE webhook URL (Settings -> Webhooks).
++ * Every event on the account - ticket orders AND wallet top-ups - is POSTed to
++ * that single URL. The app used to expose two independent handlers, each of
++ * which rejected the other's transactions (400/500), so whichever URL was not
++ * configured could never settle. Both routes now call this dispatcher, which
++ * routes by `tx_ref`:
++ *
++ *   WLT-DEPOSIT-…      -> wallet deposit settlement (hs86e_settle_deposit)
++ *   hs86e-<orderId>-…  -> WooCommerce order completion
++ *   anything else      -> acknowledged and ignored (200)
++ *
++ * RESPONSE CONTRACT (Flutterwave marks ANY non-200, including 3xx, as failed;
++ * requests time out after 60s):
++ *   200  acknowledged - settled, duplicate replay, or a deterministic
++ *        non-retryable outcome (unknown ref, unsupported event, amount or
++ *        currency mismatch, wallet frozen). Recorded in provider_events.
++ *   400  signed but unusable payload (bad JSON, missing event or tx id).
++ *   401  signed request with a wrong secret hash / signature.
++ *   503  the signature secret is not configured - NOT 401, because 401 makes
++ *        the delivery log look like an attack while the real problem is config.
++ *   500  infrastructure fault (Supabase / Flutterwave API) - retry wanted.
++ *
++ * Settlement is replay-safe: provider_events has unique(provider, event_id),
++ * the inbox row is written before any settlement, and hs86e_settle_deposit
++ * locks the intent row and returns duplicate=true for an already-completed one.
++ */
++
++const MAX_BODY_BYTES = 262_144; // 256 KB - FLW payloads are tiny
++const DEPOSIT_PREFIX = "WLT-DEPOSIT-";
++const ORDER_REF = /^hs86e-(\d+)-/;
++const SUPPORTED_EVENTS = new Set(["charge.completed", "charge.successful", "charge.success"]);
++
++type FlwEnvelope = {
++  event?: string;
++  type?: string;
++  data?: {
++    id?: number | string;
++    tx_ref?: string;
++    status?: string;
++    amount?: number;
++    currency?: string;
++  };
++};
++
++function log(outcome: string, fields: Record<string, unknown> = {}) {
++  // One structured line per delivery, grep-friendly. Never logs the secret.
++  console.log(JSON.stringify({ ns: "flw-webhook", outcome, ...fields }));
++}
++
++function reply(body: Record<string, unknown>, status: number) {
++  return NextResponse.json(body, {
++    status,
++    headers: { "cache-control": "no-store", "x-hs86e-webhook": "flutterwave" },
++  });
++}
++
++async function settleOrIgnore(eventId: string, reason: string, extra: Record<string, unknown> = {}) {
++  log("ignored", { eventId, reason, ...extra });
++  await markProviderEvent(eventId, "flutterwave", "ignored", reason).catch(() => {});
++  return reply({ received: true, ignored: true, reason }, 200);
++}
++
++export async function handleFlutterwaveWebhook(request: Request, route: string): Promise<NextResponse> {
++  const started = Date.now();
++
++  // ---- 1. Read the raw body ONCE (size-capped). Signatures are over raw bytes,
++  //         so the text is parsed afterwards and never re-serialized. ----
++  let rawText = "";
++  try {
++    rawText = await request.text();
++  } catch {
++    rawText = "";
++  }
++  if (rawText.length > MAX_BODY_BYTES) {
++    log("body_too_large", { route, size: rawText.length });
++    return reply({ error: "Request body too large" }, 400);
++  }
++
++  let body: FlwEnvelope | null = null;
++  if (rawText) {
++    try {
++      body = JSON.parse(rawText) as FlwEnvelope;
++    } catch {
++      log("body_parse_failed", { route, size: rawText.length });
++      return reply({ error: "Invalid JSON payload" }, 400);
++    }
++  }
++
++  const txId = body?.data?.id ?? null;
++  const eventId = txId != null ? `flw-${txId}` : null;
++  const eventName = String(body?.event ?? body?.type ?? "").toLowerCase();
++
++  // ---- 2. Signature gate: v3 `verif-hash` (secret itself) or v4
++  //         `flutterwave-signature` (base64 HMAC-SHA256 of the raw body). ----
++  const verified = verifyFlutterwaveRequest({
++    rawBody: rawText,
++    verifHash: request.headers.get("verif-hash"),
++    signature: request.headers.get("flutterwave-signature"),
++    signatureAlt: request.headers.get("x-flutterwave-signature"),
++  });
++
++  if (verified.scheme === "none") {
++    // Misconfiguration, not an attack: 503 tells Flutterwave to retry and tells
++    // the operator exactly what to fix (FLW_WEBHOOK_HASH / FLW_SECRET_HASH).
++    log("signature_not_configured", { route, eventId: eventId ?? "none" });
++    return reply(
++      { error: "Webhook signature is not configured", code: "webhook_signature_not_configured" },
++      503,
++    );
++  }
++
++  if (!verified.ok) {
++    log("rejected_signature", {
++      route,
++      scheme: verified.scheme,
++      eventId: eventId ?? "none",
++      suppliedVerifHash: Boolean(request.headers.get("verif-hash")),
++      suppliedSignature: Boolean(request.headers.get("flutterwave-signature")),
++    });
++    if (eventId) {
++      try {
++        await recordProviderEvent({ provider: "flutterwave", eventId, signatureOk: false, payload: body ?? {} });
++        await markProviderEvent(eventId, "flutterwave", "ignored", "bad_signature");
++      } catch {
++        // inbox is best-effort on unsigned traffic
++      }
++    }
++    return reply({ error: "Invalid webhook signature", code: "invalid_signature" }, 401);
++  }
++
++  // ---- 3. Inbox BEFORE settlement (idempotent; an infra fault wants a retry) ----
++  if (eventId) {
++    try {
++      await recordProviderEvent({
++        provider: "flutterwave",
++        eventId,
++        signatureOk: true,
++        payload: { source: route, ...(body ?? {}) },
++      });
++    } catch (err) {
++      const message = err instanceof Error ? err.message : "unknown";
++      log("inbox_unavailable", { route, eventId, error: message });
++      return reply({ error: "Webhook inbox unavailable", code: "inbox_unavailable" }, 500);
++    }
++  }
++
++  // ---- 4. Shape gates ----
++  if (!eventName) {
++    log("missing_event", { route, eventId: eventId ?? "none" });
++    return reply({ error: "Missing event type", code: "missing_event" }, 400);
++  }
++  if (!SUPPORTED_EVENTS.has(eventName)) {
++    return settleOrIgnore(eventId ?? "flw-unknown", `unsupported_event:${eventName}`, { route, event: eventName });
++  }
++  if (txId == null || !eventId) {
++    log("missing_transaction_id", { route, event: eventName });
++    return reply({ error: "Missing transaction id", code: "missing_transaction_id" }, 400);
++  }
++
++  try {
++    // ---- 5. Server-side re-verification. The payload is never trusted. ----
++    const tx = await verifyFlutterwaveTransaction(txId);
++    const status = String(tx?.status ?? "").toLowerCase();
++    const txRef = String(tx?.tx_ref ?? "");
++    const amountMinor = Math.round(Number(tx?.amount ?? 0) * 100);
++    const currency = String(tx?.currency ?? "").toUpperCase();
++
++    if (status !== "successful") {
++      return settleOrIgnore(eventId, `status:${status || "unknown"}`, { route, ref: txRef });
++    }
++
++    // ---- 6a. Wallet deposit ----
++    if (txRef.startsWith(DEPOSIT_PREFIX)) {
++      const intent = await findDepositIntentByRef(txRef);
++      if (!intent) {
++        return settleOrIgnore(eventId, "intent_not_found", { route, ref: txRef });
++      }
++      if (currency !== "NGN" || amountMinor !== intent.amount_minor) {
++        return settleOrIgnore(eventId, `mismatch:${amountMinor}vs${intent.amount_minor}:${currency}`, {
++          route,
++          ref: txRef,
++        });
++      }
++
++      const result = await settleDeposit(intent.id, `flw_${tx?.id ?? txId}`);
++      if (!result.ok) {
++        log("settle_failed", { route, eventId, error: result.error });
++        await markProviderEvent(eventId, "flutterwave", "failed", result.error ?? "settle_failed").catch(() => {});
++        return reply(
++          { error: result.error ?? "Settlement failed", code: "settle_failed" },
++          // insufficient/frozen funds are deterministic: retrying cannot help.
++          result.error === "insufficient_balance" || result.error === "wallet_frozen" ? 200 : 500,
++        );
++      }
++      log("settled", {
++        route,
++        eventId,
++        duplicate: Boolean(result.duplicate),
++        ref: result.ref,
++        ms: Date.now() - started,
++      });
++      await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
++      return reply({ received: true, kind: "deposit", ref: result.ref, duplicate: result.duplicate ?? false }, 200);
++    }
++
++    // ---- 6b. Ticket order ----
++    const orderMatch = ORDER_REF.exec(txRef);
++    if (!orderMatch) {
++      return settleOrIgnore(eventId, "unknown_ref", { route, ref: txRef });
++    }
++    const orderId = Number(orderMatch[1]);
++    if (!Number.isFinite(orderId) || orderId <= 0) {
++      return settleOrIgnore(eventId, "invalid_order_ref", { route, ref: txRef });
++    }
++
++    if (isDemoMode()) {
++      const { completeDemoOrder } = await import("@/services/demo/store");
++      completeDemoOrder(orderId, `flw_${tx?.id ?? txId}`);
++      log("settled_demo", { route, eventId, orderId });
++      await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
++      return reply({ received: true, kind: "order", demo: true, orderId }, 200);
++    }
++
++    const { completeOrder, getOrder } = await import("@/services/wp/woocommerce");
++    let total = Number.NaN;
++    try {
++      const order = await getOrder(orderId);
++      total = Number(order?.total);
++    } catch (err) {
++      const message = err instanceof Error ? err.message : "unknown";
++      log("order_lookup_failed", { route, eventId, orderId, error: message });
++      await markProviderEvent(eventId, "flutterwave", "failed", `order_lookup:${message}`).catch(() => {});
++      return reply({ error: "Order lookup failed", code: "order_lookup_failed" }, 500);
++    }
++    if (Number.isFinite(total) && Math.abs(total - Number(tx?.amount ?? 0)) > 0.5) {
++      return settleOrIgnore(eventId, `order_amount_mismatch:${total}vs${tx?.amount}`, { route, orderId });
++    }
++
++    await completeOrder(orderId, `flw_${tx?.id ?? txId}`);
++    log("settled", { route, eventId, orderId, ms: Date.now() - started });
++    await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
++    return reply({ received: true, kind: "order", orderId }, 200);
++  } catch (err) {
++    const message = err instanceof Error ? err.message : "unknown";
++    log("error", { route, eventId, error: message, ms: Date.now() - started });
++    await markProviderEvent(eventId, "flutterwave", "failed", message.slice(0, 200)).catch(() => {});
++    return reply({ error: "Webhook processing failed", code: "webhook_processing_failed" }, 500);
++  }
++}
+diff --git a/hs86e-tickets/src/middleware.ts b/hs86e-tickets/src/middleware.ts
+index 5cca005..fa66966 100644
+--- a/hs86e-tickets/src/middleware.ts
++++ b/hs86e-tickets/src/middleware.ts
+@@ -3,6 +3,7 @@ import { jwtVerify } from "jose";
+ import { STAFF_COOKIE } from "@/lib/constants";
+ 
+ const PROTECTED_API = [/^\/api\/scan\/validate/, /^\/api\/scan\/attendees/];
++const WEBHOOK_API = /^\/api\/webhooks(\/|$)/;
+ 
+ function secret() {
+   const value = process.env.SCAN_JWT_SECRET;
+@@ -12,6 +13,39 @@ function secret() {
+ 
+ export async function middleware(request: NextRequest) {
+   const { pathname } = request.nextUrl;
++
++  /*
++   * Webhook traffic is never auth-gated and never answered with a 3xx.
++   *
++   * Flutterwave treats ANY non-200 response - redirects included - as a failed
++   * delivery, and a redirect leaves its log with no final status at all, which
++   * is what renders as "Response code: Not available" / "Pending" forever.
++   * Next.js normally answers `/api/webhooks/flutterwave-wallet/` with a 308 to
++   * the no-slash form; the rewrite below resolves it in place instead, so the
++   * canonical route handles the request and replies 200.
++   */
++  if (WEBHOOK_API.test(pathname)) {
++    if (pathname.length > 1 && pathname.endsWith("/")) {
++      // `new URL` mutates href correctly; `nextUrl.clone()` keeps the original
++      // (slashed) href, which would re-issue the very redirect we are avoiding.
++      const url = new URL(request.url);
++      url.pathname = pathname.replace(/\/+$/, "");
++      return NextResponse.rewrite(url);
++    }
++    return NextResponse.next();
++  }
++
++  /*
++   * `skipTrailingSlashRedirect` is enabled in next.config so the rewrite above
++   * can run. Other paths keep Next.js's original behaviour: one 308 to the
++   * canonical no-slash URL.
++   */
++  if (pathname.length > 1 && pathname.endsWith("/")) {
++    const url = new URL(request.url);
++    url.pathname = pathname.replace(/\/+$/, "");
++    return NextResponse.redirect(url, 308);
++  }
++
+   const needsAuth = PROTECTED_API.some((re) => re.test(pathname));
+   if (!needsAuth) return NextResponse.next();
+ 
+@@ -34,5 +68,15 @@ export async function middleware(request: NextRequest) {
+ }
+ 
+ export const config = {
+-  matcher: ["/api/scan/:path*", "/scan/:path*"],
++  /*
++   * `_next/static`, image optimisation, the service worker and static asset
++   * extensions are excluded so middleware only runs for documents, API routes
++   * and scanner pages.
++   */
++  matcher: [
++    "/api/scan/:path*",
++    "/scan/:path*",
++    "/api/webhooks/:path*",
++    "/((?!_next/static|_next/image|favicon.ico|sw.js|manifest.webmanifest|.*\\.[a-zA-Z0-9]+$).*)",
++  ],
+ };
+diff --git a/hs86e-tickets/src/services/payments/flutterwave.ts b/hs86e-tickets/src/services/payments/flutterwave.ts
+index 7f5f351..6ca75d1 100644
+--- a/hs86e-tickets/src/services/payments/flutterwave.ts
++++ b/hs86e-tickets/src/services/payments/flutterwave.ts
+@@ -1,6 +1,6 @@
+-import { timingSafeEqual } from "node:crypto";
++import { createHmac, timingSafeEqual } from "node:crypto";
+ import axios from "axios";
+-import { appUrl, getEnv } from "@/lib/env";
++import { appUrl, getEnv, getEnvSafe } from "@/lib/env";
+ 
+ const FLW_API = "https://api.flutterwave.com/v3";
+ 
+@@ -55,14 +55,73 @@ export async function createFlutterwavePayment(input: {
+   return { txRef, url: link };
+ }
+ 
++/**
++ * The secret hash configured in Flutterwave (Settings -> Webhooks).
++ *
++ * `FLW_WEBHOOK_HASH` is the name this app documents; `FLW_SECRET_HASH` is the
++ * name Flutterwave's own samples use, and a deployment carrying only that one
++ * used to leave every delivery unverifiable. Both are accepted.
++ */
++export function flutterwaveWebhookSecret(): string | undefined {
++  const env = getEnvSafe();
++  const secret = env.FLW_WEBHOOK_HASH ?? env.FLW_SECRET_HASH;
++  const trimmed = secret?.trim();
++  return trimmed && trimmed.length > 0 ? trimmed : undefined;
++}
++
++function constantTimeEquals(a: string, b: string) {
++  const left = Buffer.from(a, "utf8");
++  const right = Buffer.from(b, "utf8");
++  if (left.length !== right.length) return false;
++  return timingSafeEqual(left, right);
++}
++
++/** v3-style check: Flutterwave echoes the secret hash itself in `verif-hash`. */
+ export function verifyFlutterwaveHash(headerHash: string | null) {
+-  const expected = getEnv().FLW_WEBHOOK_HASH;
++  const expected = flutterwaveWebhookSecret();
+   const trimmed = headerHash?.trim() ?? null; // verif-hash may carry stray CR/LF/spaces
+   if (!expected || !trimmed) return false;
+-  const left = Buffer.from(trimmed);
+-  const right = Buffer.from(expected.trim());
+-  if (left.length !== right.length) return false;
+-  return timingSafeEqual(left, right);
++  return constantTimeEquals(trimmed, expected);
++}
++
++export type FlwSignatureScheme = "verif-hash" | "hmac-sha256" | "none";
++
++/**
++ * Verify an inbound webhook against both Flutterwave signature schemes:
++ *
++ *   v3  `verif-hash`               - the secret hash itself, compared in constant time.
++ *   v4  `flutterwave-signature`    - base64 HMAC-SHA256 of the RAW body, keyed with the
++ *                                    secret hash. The raw bytes matter: re-serializing
++ *                                    parsed JSON changes the digest.
++ *
++ * `scheme: "none"` means no secret hash is configured at all - callers must treat
++ * that as a configuration error (503), not as a rejected request (401), so the
++ * delivery log does not retry forever looking like an auth attack.
++ */
++export function verifyFlutterwaveRequest(input: {
++  rawBody: string;
++  verifHash: string | null;
++  signature: string | null;
++  signatureAlt?: string | null;
++}): { ok: boolean; scheme: FlwSignatureScheme } {
++  const secret = flutterwaveWebhookSecret();
++  if (!secret) return { ok: false, scheme: "none" };
++
++  const verifHash = input.verifHash?.trim();
++  if (verifHash) {
++    // A present-but-wrong verif-hash never falls through to the HMAC path.
++    return { ok: constantTimeEquals(verifHash, secret), scheme: "verif-hash" };
++  }
++
++  const signature = (input.signature ?? input.signatureAlt ?? "").trim();
++  if (signature) {
++    const expected = createHmac("sha256", secret).update(input.rawBody, "utf8").digest("base64");
++    // Some gateways forward the digest as `sha256=<base64>`; strip the prefix.
++    const supplied = signature.startsWith("sha256=") ? signature.slice(7).trim() : signature;
++    return { ok: constantTimeEquals(supplied, expected), scheme: "hmac-sha256" };
++  }
++
++  return { ok: false, scheme: "verif-hash" };
+ }
+ 
+ export async function verifyFlutterwaveTransaction(id: string | number) {
+diff --git a/netlify.toml b/netlify.toml
+index 9f92a8e..e3f1f6e 100644
+--- a/netlify.toml
++++ b/netlify.toml
+@@ -20,3 +20,29 @@
+ # it is pinned here so the setting is explicit and reviewable.
+ [[plugins]]
+   package = "@netlify/plugin-nextjs"
++
++# =============================================================================
++# Flutterwave webhook URL normalisation.
++#
++# Flutterwave treats ANY non-200 response as a failed delivery - 3xx included -
++# and a redirect leaves its delivery log with no final status, which is what
++# shows up as "Status: Pending / Response code: Not available" after every auto
++# retry, even though the wallet was credited by the return-verify fallback.
++#
++# These are 200 REWRITES (not redirects), so a dashboard URL entry with a
++# trailing slash is served by the route handler in place. Middleware performs
++# the same normalisation inside the Next.js runtime; this pair also covers the
++# CDN layer before the request reaches a function.
++# =============================================================================
++
++[[redirects]]
++  from = "/api/webhooks/flutterwave-wallet/"
++  to = "/api/webhooks/flutterwave-wallet"
++  status = 200
++  force = true
++
++[[redirects]]
++  from = "/api/webhooks/flutterwave/"
++  to = "/api/webhooks/flutterwave"
++  status = 200
++  force = true

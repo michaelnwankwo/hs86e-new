@@ -20,3 +20,29 @@
 # it is pinned here so the setting is explicit and reviewable.
 [[plugins]]
   package = "@netlify/plugin-nextjs"
+
+# =============================================================================
+# Flutterwave webhook URL normalisation.
+#
+# Flutterwave treats ANY non-200 response as a failed delivery - 3xx included -
+# and a redirect leaves its delivery log with no final status, which is what
+# shows up as "Status: Pending / Response code: Not available" after every auto
+# retry, even though the wallet was credited by the return-verify fallback.
+#
+# These are 200 REWRITES (not redirects), so a dashboard URL entry with a
+# trailing slash is served by the route handler in place. Middleware performs
+# the same normalisation inside the Next.js runtime; this pair also covers the
+# CDN layer before the request reaches a function.
+# =============================================================================
+
+[[redirects]]
+  from = "/api/webhooks/flutterwave-wallet/"
+  to = "/api/webhooks/flutterwave-wallet"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/webhooks/flutterwave/"
+  to = "/api/webhooks/flutterwave"
+  status = 200
+  force = true

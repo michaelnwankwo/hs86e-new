@@ -1,0 +1,264 @@
+import { NextResponse } from "next/server";
+import { isDemoMode } from "@/lib/env";
+import { verifyFlutterwaveRequest, verifyFlutterwaveTransaction } from "@/services/payments/flutterwave";
+import {
+  findDepositIntentByRef,
+  markProviderEvent,
+  recordProviderEvent,
+  settleDeposit,
+} from "@/lib/wallet/store";
+
+/**
+ * Shared Flutterwave webhook dispatcher.
+ *
+ * WHY THIS EXISTS
+ * ---------------
+ * A Flutterwave account has exactly ONE webhook URL (Settings -> Webhooks).
+ * Every event on the account - ticket orders AND wallet top-ups - is POSTed to
+ * that single URL. The app used to expose two independent handlers, each of
+ * which rejected the other's transactions (400/500), so whichever URL was not
+ * configured could never settle. Both routes now call this dispatcher, which
+ * routes by `tx_ref`:
+ *
+ *   WLT-DEPOSIT-…      -> wallet deposit settlement (hs86e_settle_deposit)
+ *   hs86e-<orderId>-…  -> WooCommerce order completion
+ *   anything else      -> acknowledged and ignored (200)
+ *
+ * RESPONSE CONTRACT (Flutterwave marks ANY non-200, including 3xx, as failed;
+ * requests time out after 60s):
+ *   200  acknowledged - settled, duplicate replay, or a deterministic
+ *        non-retryable outcome (unknown ref, unsupported event, amount or
+ *        currency mismatch, wallet frozen). Recorded in provider_events.
+ *   400  signed but unusable payload (bad JSON, missing event or tx id).
+ *   401  signed request with a wrong secret hash / signature.
+ *   503  the signature secret is not configured - NOT 401, because 401 makes
+ *        the delivery log look like an attack while the real problem is config.
+ *   500  infrastructure fault (Supabase / Flutterwave API) - retry wanted.
+ *
+ * Settlement is replay-safe: provider_events has unique(provider, event_id),
+ * the inbox row is written before any settlement, and hs86e_settle_deposit
+ * locks the intent row and returns duplicate=true for an already-completed one.
+ */
+
+const MAX_BODY_BYTES = 262_144; // 256 KB - FLW payloads are tiny
+const DEPOSIT_PREFIX = "WLT-DEPOSIT-";
+const ORDER_REF = /^hs86e-(\d+)-/;
+const SUPPORTED_EVENTS = new Set(["charge.completed", "charge.successful", "charge.success"]);
+
+type FlwEnvelope = {
+  event?: string;
+  type?: string;
+  data?: {
+    id?: number | string;
+    tx_ref?: string;
+    status?: string;
+    amount?: number;
+    currency?: string;
+  };
+};
+
+function log(outcome: string, fields: Record<string, unknown> = {}) {
+  // One structured line per delivery, grep-friendly. Never logs the secret.
+  console.log(JSON.stringify({ ns: "flw-webhook", outcome, ...fields }));
+}
+
+function reply(body: Record<string, unknown>, status: number) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "cache-control": "no-store", "x-hs86e-webhook": "flutterwave" },
+  });
+}
+
+async function settleOrIgnore(eventId: string, reason: string, extra: Record<string, unknown> = {}) {
+  log("ignored", { eventId, reason, ...extra });
+  await markProviderEvent(eventId, "flutterwave", "ignored", reason).catch(() => {});
+  return reply({ received: true, ignored: true, reason }, 200);
+}
+
+export async function handleFlutterwaveWebhook(request: Request, route: string): Promise<NextResponse> {
+  const started = Date.now();
+
+  // ---- 1. Read the raw body ONCE (size-capped). Signatures are over raw bytes,
+  //         so the text is parsed afterwards and never re-serialized. ----
+  let rawText = "";
+  try {
+    rawText = await request.text();
+  } catch {
+    rawText = "";
+  }
+  if (rawText.length > MAX_BODY_BYTES) {
+    log("body_too_large", { route, size: rawText.length });
+    return reply({ error: "Request body too large" }, 400);
+  }
+
+  let body: FlwEnvelope | null = null;
+  if (rawText) {
+    try {
+      body = JSON.parse(rawText) as FlwEnvelope;
+    } catch {
+      log("body_parse_failed", { route, size: rawText.length });
+      return reply({ error: "Invalid JSON payload" }, 400);
+    }
+  }
+
+  const txId = body?.data?.id ?? null;
+  const eventId = txId != null ? `flw-${txId}` : null;
+  const eventName = String(body?.event ?? body?.type ?? "").toLowerCase();
+
+  // ---- 2. Signature gate: v3 `verif-hash` (secret itself) or v4
+  //         `flutterwave-signature` (base64 HMAC-SHA256 of the raw body). ----
+  const verified = verifyFlutterwaveRequest({
+    rawBody: rawText,
+    verifHash: request.headers.get("verif-hash"),
+    signature: request.headers.get("flutterwave-signature"),
+    signatureAlt: request.headers.get("x-flutterwave-signature"),
+  });
+
+  if (verified.scheme === "none") {
+    // Misconfiguration, not an attack: 503 tells Flutterwave to retry and tells
+    // the operator exactly what to fix (FLW_WEBHOOK_HASH / FLW_SECRET_HASH).
+    log("signature_not_configured", { route, eventId: eventId ?? "none" });
+    return reply(
+      { error: "Webhook signature is not configured", code: "webhook_signature_not_configured" },
+      503,
+    );
+  }
+
+  if (!verified.ok) {
+    log("rejected_signature", {
+      route,
+      scheme: verified.scheme,
+      eventId: eventId ?? "none",
+      suppliedVerifHash: Boolean(request.headers.get("verif-hash")),
+      suppliedSignature: Boolean(request.headers.get("flutterwave-signature")),
+    });
+    if (eventId) {
+      try {
+        await recordProviderEvent({ provider: "flutterwave", eventId, signatureOk: false, payload: body ?? {} });
+        await markProviderEvent(eventId, "flutterwave", "ignored", "bad_signature");
+      } catch {
+        // inbox is best-effort on unsigned traffic
+      }
+    }
+    return reply({ error: "Invalid webhook signature", code: "invalid_signature" }, 401);
+  }
+
+  // ---- 3. Inbox BEFORE settlement (idempotent; an infra fault wants a retry) ----
+  if (eventId) {
+    try {
+      await recordProviderEvent({
+        provider: "flutterwave",
+        eventId,
+        signatureOk: true,
+        payload: { source: route, ...(body ?? {}) },
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "unknown";
+      log("inbox_unavailable", { route, eventId, error: message });
+      return reply({ error: "Webhook inbox unavailable", code: "inbox_unavailable" }, 500);
+    }
+  }
+
+  // ---- 4. Shape gates ----
+  if (!eventName) {
+    log("missing_event", { route, eventId: eventId ?? "none" });
+    return reply({ error: "Missing event type", code: "missing_event" }, 400);
+  }
+  if (!SUPPORTED_EVENTS.has(eventName)) {
+    return settleOrIgnore(eventId ?? "flw-unknown", `unsupported_event:${eventName}`, { route, event: eventName });
+  }
+  if (txId == null || !eventId) {
+    log("missing_transaction_id", { route, event: eventName });
+    return reply({ error: "Missing transaction id", code: "missing_transaction_id" }, 400);
+  }
+
+  try {
+    // ---- 5. Server-side re-verification. The payload is never trusted. ----
+    const tx = await verifyFlutterwaveTransaction(txId);
+    const status = String(tx?.status ?? "").toLowerCase();
+    const txRef = String(tx?.tx_ref ?? "");
+    const amountMinor = Math.round(Number(tx?.amount ?? 0) * 100);
+    const currency = String(tx?.currency ?? "").toUpperCase();
+
+    if (status !== "successful") {
+      return settleOrIgnore(eventId, `status:${status || "unknown"}`, { route, ref: txRef });
+    }
+
+    // ---- 6a. Wallet deposit ----
+    if (txRef.startsWith(DEPOSIT_PREFIX)) {
+      const intent = await findDepositIntentByRef(txRef);
+      if (!intent) {
+        return settleOrIgnore(eventId, "intent_not_found", { route, ref: txRef });
+      }
+      if (currency !== "NGN" || amountMinor !== intent.amount_minor) {
+        return settleOrIgnore(eventId, `mismatch:${amountMinor}vs${intent.amount_minor}:${currency}`, {
+          route,
+          ref: txRef,
+        });
+      }
+
+      const result = await settleDeposit(intent.id, `flw_${tx?.id ?? txId}`);
+      if (!result.ok) {
+        log("settle_failed", { route, eventId, error: result.error });
+        await markProviderEvent(eventId, "flutterwave", "failed", result.error ?? "settle_failed").catch(() => {});
+        return reply(
+          { error: result.error ?? "Settlement failed", code: "settle_failed" },
+          // insufficient/frozen funds are deterministic: retrying cannot help.
+          result.error === "insufficient_balance" || result.error === "wallet_frozen" ? 200 : 500,
+        );
+      }
+      log("settled", {
+        route,
+        eventId,
+        duplicate: Boolean(result.duplicate),
+        ref: result.ref,
+        ms: Date.now() - started,
+      });
+      await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
+      return reply({ received: true, kind: "deposit", ref: result.ref, duplicate: result.duplicate ?? false }, 200);
+    }
+
+    // ---- 6b. Ticket order ----
+    const orderMatch = ORDER_REF.exec(txRef);
+    if (!orderMatch) {
+      return settleOrIgnore(eventId, "unknown_ref", { route, ref: txRef });
+    }
+    const orderId = Number(orderMatch[1]);
+    if (!Number.isFinite(orderId) || orderId <= 0) {
+      return settleOrIgnore(eventId, "invalid_order_ref", { route, ref: txRef });
+    }
+
+    if (isDemoMode()) {
+      const { completeDemoOrder } = await import("@/services/demo/store");
+      completeDemoOrder(orderId, `flw_${tx?.id ?? txId}`);
+      log("settled_demo", { route, eventId, orderId });
+      await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
+      return reply({ received: true, kind: "order", demo: true, orderId }, 200);
+    }
+
+    const { completeOrder, getOrder } = await import("@/services/wp/woocommerce");
+    let total = Number.NaN;
+    try {
+      const order = await getOrder(orderId);
+      total = Number(order?.total);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "unknown";
+      log("order_lookup_failed", { route, eventId, orderId, error: message });
+      await markProviderEvent(eventId, "flutterwave", "failed", `order_lookup:${message}`).catch(() => {});
+      return reply({ error: "Order lookup failed", code: "order_lookup_failed" }, 500);
+    }
+    if (Number.isFinite(total) && Math.abs(total - Number(tx?.amount ?? 0)) > 0.5) {
+      return settleOrIgnore(eventId, `order_amount_mismatch:${total}vs${tx?.amount}`, { route, orderId });
+    }
+
+    await completeOrder(orderId, `flw_${tx?.id ?? txId}`);
+    log("settled", { route, eventId, orderId, ms: Date.now() - started });
+    await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
+    return reply({ received: true, kind: "order", orderId }, 200);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "unknown";
+    log("error", { route, eventId, error: message, ms: Date.now() - started });
+    await markProviderEvent(eventId, "flutterwave", "failed", message.slice(0, 200)).catch(() => {});
+    return reply({ error: "Webhook processing failed", code: "webhook_processing_failed" }, 500);
+  }
+}
