@@ -58,6 +58,30 @@ const DEPOSIT_PREFIX = "WLT-DEPOSIT-";
 const ORDER_REF = /^hs86e-(\d+)-/;
 const SUPPORTED_EVENTS = new Set(["charge.completed", "charge.successful", "charge.success"]);
 
+/**
+ * Settlement refusals that no retry can change.
+ *
+ * `hs86e_settle_deposit` answers `ok:false` for these deterministically, so
+ * replying 500 ("retry me") makes Flutterwave redeliver forever: the delivery
+ * log stays Failed on every attempt and the money is never credited, because
+ * the same refusal is returned each time. They are acknowledged as ignored
+ * (200) with the reason recorded in provider_events instead.
+ *
+ * An expired intent is the trap: the TTL only closes the checkout window, it
+ * does not mean the provider took no money. Migration
+ * 20261207000000_settle_paid_expired_deposit.sql makes a paid-but-expired
+ * intent settle normally; until it is applied `intent_expired` lands here and
+ * is logged as `deposit_paid_after_intent_expiry` for manual crediting.
+ */
+const DETERMINISTIC_SETTLE_ERRORS = new Set([
+  "intent_expired",
+  "intent_not_pending",
+  "intent_not_found",
+  "wallet_frozen",
+  "wallet_not_active",
+  "insufficient_balance",
+]);
+
 type FlwEnvelope = {
   event?: string;
   type?: string;
@@ -202,7 +226,12 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
     return reply({ error: "Invalid webhook signature", code: "invalid_signature" }, 401);
   }
 
-  // ---- 3. Inbox BEFORE settlement (idempotent; an infra fault wants a retry) ----
+  // ---- 3. Inbox BEFORE settlement (audit + fast duplicate ack) ----
+  // NEVER fatal. The inbox is dedupe/audit; settlement is already idempotent
+  // (unique ledger ref + row-locked hs86e_settle_deposit), so refusing the
+  // delivery here would leave a PAID deposit uncredited and retried forever
+  // over a table that only exists to record the delivery. A genuine Supabase
+  // outage still surfaces: the settlement RPC below throws and answers 500.
   if (eventId) {
     try {
       await recordProviderEvent({
@@ -213,8 +242,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "unknown";
-      log("inbox_unavailable", { route, eventId, error: message });
-      return reply({ error: "Webhook inbox unavailable", code: "inbox_unavailable" }, 500);
+      log("inbox_degraded", { route, eventId, error: message.slice(0, 160) });
     }
   }
 
@@ -293,12 +321,29 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
 
       const result = await settleDeposit(intent.id, `flw_${tx?.id ?? txId}`);
       if (!result.ok) {
-        log("settle_failed", { route, eventId, error: result.error });
-        await markProviderEvent(eventId, "flutterwave", "failed", result.error ?? "settle_failed").catch(() => {});
+        const error = result.error ?? "settle_failed";
+        const deterministic = DETERMINISTIC_SETTLE_ERRORS.has(error);
+        if (error === "intent_expired") {
+          // Money was taken but the checkout window had closed. Either the
+          // migration below is not applied yet, or it needs a human; never a
+          // silent no-op.
+          log("deposit_paid_after_intent_expiry", { route, eventId, ref: txRef, intentId: intent.id });
+        }
+        log(deterministic ? "settle_refused" : "settle_failed", {
+          route,
+          eventId,
+          ref: txRef,
+          error,
+        });
+        await markProviderEvent(eventId, "flutterwave", deterministic ? "ignored" : "failed", error).catch(
+          () => {},
+        );
+        // A 500 here means "retry", and a deterministic refusal is identical on
+        // every retry: the delivery log would stay red forever while the wallet
+        // stays uncredited. Acknowledge with the reason recorded instead.
         return reply(
-          { error: result.error ?? "Settlement failed", code: "settle_failed" },
-          // insufficient/frozen funds are deterministic: retrying cannot help.
-          result.error === "insufficient_balance" || result.error === "wallet_frozen" ? 200 : 500,
+          { received: true, ignored: true, error, code: deterministic ? "settle_refused" : "settle_failed" },
+          deterministic ? 200 : 500,
         );
       }
       log("settled", {
