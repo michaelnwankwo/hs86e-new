@@ -3,7 +3,8 @@ import { z } from "zod";
 import { walletEnabled } from "@/lib/env";
 import { requireAccountSession, sessionUserId } from "@/lib/account-session";
 import { rateLimit } from "@/lib/rate-limit";
-import { notifyDepositSettled } from "@/lib/email/notifications";
+import { emailBudget, runWithinBudget } from "@/lib/email/deadline";
+import { notifyDepositSettled, type DeliveryResult } from "@/lib/email/notifications";
 import { verifyFlutterwaveTransaction } from "@/services/payments/flutterwave";
 import {
   findDepositIntentByRef,
@@ -32,6 +33,7 @@ const BodySchema = z.object({
  * webhook is called, so webhook vs return-verify can never double-credit.
  */
 export async function POST(request: Request, context: { params: Promise<{ ref: string }> }) {
+  const started = Date.now();
   const auth = await requireAccountSession();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   if (!walletEnabled()) return NextResponse.json({ error: "Wallet is not enabled yet" }, { status: 403 });
@@ -107,15 +109,43 @@ export async function POST(request: Request, context: { params: Promise<{ ref: s
 
     // Receipt email. Keyed by the deposit ref, so if the webhook also settles
     // this same deposit only one of the two paths actually sends.
+    //
+    // The wallet is already credited above; email runs on what is left of the
+    // request budget and can never throw, so a mail fault cannot turn a
+    // successful settlement into a 503 that the client reads as "not credited".
     if (!result.duplicate) {
-      await notifyDepositSettled({
-        ref,
-        amountMinor: intent.amount_minor,
-        gatewayRef: `flw_${verified?.id ?? txId}`,
-        payerEmail: intent.payer_email ?? null,
-        payerName: intent.payer_name ?? null,
-        balanceAfterMinor: result.availableMinor ?? null,
-      });
+      const budget = emailBudget(started);
+      const fallback: DeliveryResult = { sent: false, reason: "budget_exceeded" };
+      try {
+        const delivered = await runWithinBudget(
+          notifyDepositSettled({
+            ref,
+            amountMinor: intent.amount_minor,
+            gatewayRef: `flw_${verified?.id ?? txId}`,
+            payerEmail: intent.payer_email ?? null,
+            payerName: intent.payer_name ?? null,
+            balanceAfterMinor: result.availableMinor ?? null,
+          }),
+          budget,
+          fallback,
+        );
+        if (!delivered.sent) {
+          console.log(
+            JSON.stringify({
+              ns: "email",
+              outcome: "return_verify_email_skipped",
+              ref,
+              reason: delivered.reason,
+              budgetMs: Math.round(budget),
+            }),
+          );
+        }
+      } catch (err) {
+        console.warn(
+          "[hs86e] deposit receipt email failed (settlement unaffected):",
+          err instanceof Error ? err.message : err,
+        );
+      }
     }
 
     return NextResponse.json({ ref, status: "completed", duplicate: result.duplicate ?? false });

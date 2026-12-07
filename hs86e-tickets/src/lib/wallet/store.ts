@@ -147,31 +147,113 @@ export async function listLedger(userId: number, limit = 50, beforeIso?: string,
   return (data ?? []) as LedgerRow[];
 }
 
-export async function findDepositIntentByRef(ref: string) {
+/**
+ * The columns every wallet read needs. Never extend this list with a column
+ * whose migration might not be applied yet: settlement paths call this from the
+ * Flutterwave webhook, and a missing column here used to turn a paid deposit
+ * into a 500 before hs86e_settle_deposit could credit the wallet.
+ */
+const DEPOSIT_INTENT_CORE_COLUMNS = "id, wallet_id, amount_minor, ref, status, expires_at, gateway_ref";
+/** Optional receipt columns added by 20261206150000_email_notifications.sql. */
+const DEPOSIT_INTENT_PAYER_COLUMNS = "payer_email, payer_name";
+
+export interface DepositIntentRow {
+  id: string;
+  wallet_id: string;
+  amount_minor: number;
+  ref: string;
+  status: string;
+  expires_at: string;
+  gateway_ref: string | null;
+  /** Null until migration 20261206150000 is applied. */
+  payer_email?: string | null;
+  /** Null until migration 20261206150000 is applied. */
+  payer_name?: string | null;
+}
+
+/**
+ * PostgREST/Supabase error shapes for "this column/table does not exist yet":
+ *  42703        undefined_column (raw Postgres)
+ *  PGRST204     column not found in the schema cache
+ * Messages are checked too because the JS client flattens some of these.
+ */
+export function isMissingSchemaError(error: { code?: string | null; message?: string | null } | null): boolean {
+  if (!error) return false;
+  const code = (error.code ?? "").toUpperCase();
+  const message = (error.message ?? "").toLowerCase();
+  return (
+    code === "42703" ||
+    code === "PGRST204" ||
+    message.includes("does not exist") ||
+    message.includes("could not find the") ||
+    message.includes("schema cache")
+  );
+}
+
+let payerColumnsWarned = false;
+
+/**
+ * Read a deposit intent by ref.
+ *
+ * Schema-tolerant by design: the payer columns are OPTIONAL (they only address
+ * the receipt email). If the email migration has not been applied to the live
+ * database, this retries once without them instead of throwing — the webhook
+ * must still settle the deposit. A genuine outage (no Supabase, network, bad
+ * credentials) still throws, so the caller can answer 500 and be retried.
+ */
+export async function findDepositIntentByRef(ref: string): Promise<DepositIntentRow | null> {
   const db = supabaseAdmin();
   if (!db) throw new Error("supabase_not_configured");
-  const { data, error } = await db
-    .from("deposit_intents")
-    .select("id, wallet_id, amount_minor, ref, status, expires_at, gateway_ref, payer_email, payer_name")
-    .eq("ref", ref)
-    .maybeSingle();
-  if (error) throw new Error(`intent_lookup failed: ${error.message}`);
-  return data;
+
+  const select = (columns: string) => db.from("deposit_intents").select(columns).eq("ref", ref).maybeSingle();
+
+  const primary = await select(`${DEPOSIT_INTENT_CORE_COLUMNS}, ${DEPOSIT_INTENT_PAYER_COLUMNS}`);
+  if (!primary.error) return primary.data as DepositIntentRow | null;
+
+  if (!isMissingSchemaError(primary.error)) {
+    throw new Error(`intent_lookup failed: ${primary.error.message}`);
+  }
+
+  if (!payerColumnsWarned) {
+    payerColumnsWarned = true;
+    console.warn(
+      JSON.stringify({
+        ns: "wallet",
+        outcome: "payer_columns_missing",
+        detail:
+          "deposit_intents.payer_email/payer_name are absent; deposit settlement continues without receipt addressing. Apply supabase/migrations/20261206150000_email_notifications.sql.",
+      }),
+    );
+  }
+
+  const fallback = await select(DEPOSIT_INTENT_CORE_COLUMNS);
+  if (fallback.error) throw new Error(`intent_lookup failed: ${fallback.error.message}`);
+  if (!fallback.data) return null;
+  const row = fallback.data as unknown as DepositIntentRow;
+  return { ...row, payer_email: null, payer_name: null };
 }
 
 /**
  * Capture who paid for a deposit intent, so the settlement webhook (which has
  * no user session) can address the receipt. Written when the intent is created.
- * Best-effort: a failure here must not stop the deposit from starting.
+ *
+ * Best-effort by contract: a pending migration (missing columns) is reported as
+ * `stored: false` instead of throwing, so starting a top-up never depends on the
+ * email schema. Real faults still throw for the caller's `.catch()`.
  */
-export async function setDepositPayer(ref: string, input: { email?: string | null; name?: string | null }) {
+export async function setDepositPayer(
+  ref: string,
+  input: { email?: string | null; name?: string | null },
+): Promise<{ stored: boolean }> {
   const db = supabaseAdmin();
-  if (!db) throw new Error("supabase_not_configured");
+  if (!db) return { stored: false };
   const { error } = await db
     .from("deposit_intents")
     .update({ payer_email: input.email ?? null, payer_name: input.name ?? null })
     .eq("ref", ref);
-  if (error) throw new Error(`deposit_payer_update failed: ${error.message}`);
+  if (!error) return { stored: true };
+  if (isMissingSchemaError(error)) return { stored: false };
+  throw new Error(`deposit_payer_update failed: ${error.message}`);
 }
 
 export async function recordProviderEvent(input: { provider: string; eventId: string; signatureOk: boolean; payload: unknown }) {

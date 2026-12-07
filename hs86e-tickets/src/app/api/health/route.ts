@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { emailConfigured } from "@/lib/email/mailer";
 import { getEnvIssues, getEnvSafe, hasFooEventsAuth, hasScanSecret, hasWooCommerce, isDemoMode, walletEnabled } from "@/lib/env";
 import { flutterwaveWebhookSecret, flutterwaveWebhookSecretSource } from "@/services/payments/flutterwave";
 
@@ -27,5 +28,7 @@ export async function GET() {
     commit: process.env.COMMIT_REF ?? null,
     wallet: walletEnabled(),
     scanAuth: hasScanSecret(),
+    /** Receipts are best-effort and never gate a payment; "missing" is not an outage. */
+    email: emailConfigured() ? "configured" : "missing",
   });
 }

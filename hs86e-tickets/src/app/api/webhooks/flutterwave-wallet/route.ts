@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { flutterwaveWebhookSecret } from "@/services/payments/flutterwave";
+import { SETTLEMENT_EMAIL_DEADLINE_MS } from "@/lib/email/deadline";
+import { emailConfigured } from "@/lib/email/mailer";
 import { RELAY_HEADER, handleFlutterwaveWebhook } from "@/lib/payments/flw-webhook";
 
 export const dynamic = "force-dynamic";
@@ -52,6 +54,13 @@ function probe() {
        * hotsince86ent.com rather than from Flutterwave directly.
        */
       relayHeader: RELAY_HEADER,
+      /**
+       * Receipts are downstream of settlement and can never fail a webhook, so
+       * "missing" here explains absent emails without implying a delivery fault.
+       */
+      email: emailConfigured() ? "configured" : "missing",
+      /** Email work is abandoned this many ms after handler entry. */
+      emailBudgetMs: SETTLEMENT_EMAIL_DEADLINE_MS,
       /** Netlify injects COMMIT_REF at build time: one curl proves which push is live. */
       commit: process.env.COMMIT_REF ?? null,
     },

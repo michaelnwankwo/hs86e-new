@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { notifyDepositSettled, notifyOrderSettled } from "@/lib/email/notifications";
+import { emailBudget, runWithinBudget } from "@/lib/email/deadline";
+import { notifyDepositSettled, notifyOrderSettled, type DeliveryResult } from "@/lib/email/notifications";
 import { isDemoMode } from "@/lib/env";
 import { ensureIssuedTickets } from "@/services/tickets/issue";
 import { verifyFlutterwaveRequest, verifyFlutterwaveTransaction } from "@/services/payments/flutterwave";
@@ -80,6 +81,48 @@ function reply(body: Record<string, unknown>, status: number) {
     headers: { "cache-control": "no-store", "x-hs86e-webhook": "flutterwave" },
   });
 }
+
+/**
+ * Run notification email work without ever affecting the webhook response.
+ *
+ * Contract:
+ *   * called ONLY after settlement has committed (money first, always);
+ *   * capped by the handler's remaining email budget, so the provider still
+ *     receives its 200 inside the platform's function timeout;
+ *   * swallows throws and late rejections and logs one structured line.
+ *
+ * `notifyDepositSettled`/`notifyOrderSettled` already never throw; this is the
+ * second layer, because a settled payment must never become a 500 + retry loop
+ * over a mail provider, a template, or an unmigrated audit table.
+ */
+async function emailWithin<T>(
+  started: number,
+  label: string,
+  work: () => Promise<T>,
+  fallback: T,
+  extra: Record<string, unknown> = {},
+): Promise<T> {
+  const budget = emailBudget(started);
+  try {
+    const value = await runWithinBudget(work(), budget, fallback);
+    log(value === fallback ? "email_skipped" : "email_completed", {
+      label,
+      budgetMs: Math.round(budget),
+      ...extra,
+    });
+    return value;
+  } catch (err) {
+    log("email_failed", {
+      label,
+      error: (err instanceof Error ? err.message : "unknown").slice(0, 160),
+      budgetMs: Math.round(budget),
+      ...extra,
+    });
+    return fallback;
+  }
+}
+
+const EMAIL_BUDGET_FALLBACK: DeliveryResult = { sent: false, reason: "budget_exceeded" };
 
 async function settleOrIgnore(eventId: string | null, reason: string, extra: Record<string, unknown> = {}) {
   log("ignored", { eventId: eventId ?? "none", reason, ...extra });
@@ -268,16 +311,25 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
       });
       await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
 
-      // Receipt email: claimed by deposit ref (idempotent) and never throws, so
-      // a mail outage can never turn a settled deposit into a 500 + retry loop.
-      await notifyDepositSettled({
-        ref: result.ref ?? txRef,
-        amountMinor: intent.amount_minor,
-        gatewayRef: `flw_${tx?.id ?? txId}`,
-        payerEmail: intent.payer_email ?? null,
-        payerName: intent.payer_name ?? null,
-        balanceAfterMinor: result.availableMinor ?? null,
-      });
+      // ---- 7a-2. Receipt email: STRICTLY after the wallet credit committed ----
+      // hs86e_settle_deposit has returned, the ledger row exists and the inbox
+      // row is already "processed", so nothing below can change the balance.
+      // Claimed by deposit ref (idempotent), time-budgeted and exception-proof.
+      await emailWithin(
+        started,
+        "deposit_receipt",
+        () =>
+          notifyDepositSettled({
+            ref: result.ref ?? txRef,
+            amountMinor: intent.amount_minor,
+            gatewayRef: `flw_${tx?.id ?? txId}`,
+            payerEmail: intent.payer_email ?? null,
+            payerName: intent.payer_name ?? null,
+            balanceAfterMinor: result.availableMinor ?? null,
+          }),
+        EMAIL_BUDGET_FALLBACK,
+        { eventId, ref: result.ref ?? txRef },
+      );
 
       return reply({ received: true, kind: "deposit", ref: result.ref, duplicate: result.duplicate ?? false }, 200);
     }
@@ -316,7 +368,7 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
     }
 
     await completeOrder(orderId, `flw_${tx?.id ?? txId}`);
-    log("settled", { route, eventId, orderId, ms: Date.now() - started });
+    log("settled", { route, eventId, orderId, ms: Date.now() - started, relayed });
     await markProviderEvent(eventId, "flutterwave", "processed").catch(() => {});
 
     // Mint passes here (not only on the success page) so the delivery email can
@@ -324,11 +376,20 @@ export async function handleFlutterwaveWebhook(request: Request, route: string):
     await ensureIssuedTickets(orderId).catch((err) => {
       log("issue_failed", { route, orderId, error: err instanceof Error ? err.message : "unknown" });
     });
-    await notifyOrderSettled({
-      orderId,
-      paymentRef: `flw_${tx?.id ?? txId}`,
-      channel: "flutterwave",
-    });
+
+    // Receipt + ticket email, after completeOrder() has committed the order.
+    await emailWithin(
+      started,
+      "order_receipt_and_tickets",
+      () =>
+        notifyOrderSettled({
+          orderId,
+          paymentRef: `flw_${tx?.id ?? txId}`,
+          channel: "flutterwave",
+        }),
+      { receipt: EMAIL_BUDGET_FALLBACK, tickets: EMAIL_BUDGET_FALLBACK },
+      { eventId, orderId },
+    );
 
     return reply({ received: true, kind: "order", orderId }, 200);
   } catch (err) {
