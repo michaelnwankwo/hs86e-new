@@ -103,6 +103,32 @@ export async function claimNotification(input: ClaimInput): Promise<ClaimResult>
       if (error) throw new Error(error.message);
       if (data) return { claimed: true, reason: "new" };
 
+      // Row exists. Only sent (or fresh sending) suppresses.
+      // Failed or stale sending must be reclaimable.
+      const { data: existing } = await db
+        .from("email_notifications")
+        .select("status, attempts, updated_at")
+        .eq("dedupe_key", key)
+        .maybeSingle();
+      const staleSending =
+        existing?.status === "sending" &&
+        existing.updated_at &&
+        Date.now() - new Date(existing.updated_at).getTime() > 10 * 60 * 1000;
+      if (existing?.status === "failed" || staleSending) {
+        await db
+          .from("email_notifications")
+          .update({
+            status: "sending",
+            attempts: (existing.attempts ?? 1) + 1,
+            last_error: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("dedupe_key", key);
+        remember(key);
+        logEmail("claim", { key, reason: "retry_failed" });
+        return { claimed: true, reason: "new" };
+      }
+
       logEmail("skipped", { code: "duplicate_suppressed", key });
       return { claimed: false, reason: "duplicate" };
     } catch (err) {
@@ -133,6 +159,7 @@ export async function finishNotification(
 ): Promise<void> {
   const key = dedupeKey.trim().slice(0, 200);
   if (!key) return;
+  if (status === "failed") memoryClaims.delete(key);
   const db = supabaseAdmin();
   if (!db) return;
   try {
