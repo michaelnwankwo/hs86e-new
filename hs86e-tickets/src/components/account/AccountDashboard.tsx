@@ -8,6 +8,7 @@ import { AccountTicketStack } from "@/components/account/AccountTicketStack";
 import { GuestAccountPanel } from "@/components/account/GuestAccountPanel";
 import { PasswordResetSection } from "@/components/account/PasswordResetSection";
 import { AccountInstallRow } from "@/components/account/AccountInstallRow";
+import { KycSection } from "@/components/account/KycSection";
 
 function SigningOutSplash() {
   return (
@@ -61,6 +62,7 @@ export function AccountDashboard() {
     <section className="mx-auto w-full max-w-2xl space-y-6 px-4 py-8 sm:px-6">
       <header className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 backdrop-blur-md"><p className="text-xs font-semibold uppercase tracking-[.18em] text-gold">Account</p><h1 className="mt-1 font-display text-3xl text-ink">Welcome, {user.name}</h1><p className="mt-1 text-sm text-ink-muted">{user.email}</p></header>
       <WalletPanel />
+      <KycSection />
       <AccountTicketStack />
       {/* Ultra-clean side-by-side row: the only two account actions, left-aligned */}
       <div className="flex flex-wrap items-center gap-x-8 gap-y-2">

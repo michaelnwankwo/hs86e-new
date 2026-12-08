@@ -96,6 +96,13 @@ const schema = z.object({
   /** Wallet subsystem. Feature-flagged and fail-closed: nothing moves money until explicitly enabled. */
   WALLET_ENABLED: z.string().optional().transform((v) => v === "true" || v === "1"),
   WALLET_FREEZE: z.string().optional().transform((v) => v === "true" || v === "1"),
+  /**
+   * Action-level 2FA for withdrawals. Default true (secure-by-default) once
+   * this ships: a withdrawal without a fresh challenge is refused. Email OTP
+   * is the default channel; TOTP and Termii SMS reuse the same challenge
+   * table. Set false only for a controlled rollback.
+   */
+  TWO_FA_ENABLED: z.string().optional().transform((v) => (v === undefined ? true : v === "true" || v === "1")),
   CREATE_PUBLISH_FEE_MINOR: z.string().optional().transform((v) => {
     if (v === undefined) return undefined;
     const n = Number(v);
@@ -144,6 +151,7 @@ export function getEnv(): AppEnv {
     EMAIL_VERIFICATION_REQUIRED: process.env.EMAIL_VERIFICATION_REQUIRED,
     WALLET_ENABLED: process.env.WALLET_ENABLED,
     WALLET_FREEZE: process.env.WALLET_FREEZE,
+    TWO_FA_ENABLED: process.env.TWO_FA_ENABLED,
     CREATE_PUBLISH_FEE_MINOR: process.env.CREATE_PUBLISH_FEE_MINOR,
     SUPABASE_URL: process.env.SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -263,6 +271,11 @@ export function walletEnabled() {
 /** Read-only freeze: wallet routes answer but no money moves. */
 export function walletFrozen() {
   return getEnvSafe().WALLET_FREEZE === true;
+}
+
+/** Action-level 2FA for withdrawals. Default true (secure-by-default). */
+export function twoFaEnabled() {
+  return getEnvSafe().TWO_FA_ENABLED === true;
 }
 
 /** Publishing fee for /create (minor units). Default ₦5,000 — override with CREATE_PUBLISH_FEE_MINOR. */

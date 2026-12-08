@@ -103,35 +103,117 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [doneRef, setDoneRef] = useState("");
+  // 2FA step state
+  const [step, setStep] = useState<"details" | "code">("details");
+  const [challengeId, setChallengeId] = useState("");
+  const [channel, setChannel] = useState<string>("email");
+  const [code, setCode] = useState("");
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   const amountMinor = Math.round(Number(amount || 0) * 100);
   const fee = withdrawalFeePreview(amountMinor);
   const nubanOk = /^\d{10}$/.test(accountNumber);
-  const valid = Number.isInteger(amountMinor) && amountMinor >= 50_000 && nubanOk && bankName.trim() && bankCode.trim() && accountName.trim();
+  const valid =
+    Number.isInteger(amountMinor) && amountMinor >= 50_000 && nubanOk && bankName.trim() && bankCode.trim() && accountName.trim();
 
-  async function submit() {
-    if (!valid || busy) return;
+  // 60s resend cooldown countdown after a challenge is issued.
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setInterval(() => setResendCooldown((c) => (c <= 1 ? 0 : c - 1)), 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
+
+  const body = () => ({
+    amountMinor,
+    bankCode: bankCode.trim(),
+    bankName: bankName.trim(),
+    accountNumber,
+    accountName: accountName.trim(),
+  });
+
+  async function requestChallenge() {
     setBusy(true);
     setError("");
     try {
       const res = await fetch("/api/wallet/withdraw", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amountMinor, bankCode: bankCode.trim(), bankName: bankName.trim(), accountNumber, accountName: accountName.trim() }),
+        body: JSON.stringify(body()),
       });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(body?.error === "insufficient_funds" ? "Not enough available balance." : body?.error ?? "Could not request withdrawal.");
+      const b = await res.json().catch(() => ({}));
+      if (res.ok && b.step === "2fa") {
+        setChallengeId(b.challengeId as string);
+        setChannel(b.channel ?? "email");
+        setStep("code");
+        setResendCooldown(60);
         setBusy(false);
         return;
       }
-      setDoneRef(body.ref ?? "");
-      onSuccess();
+      if (res.status === 403 && (b.error === "kyc_required" || b.error === "kyc_rejected")) {
+        setError(
+          b.error === "kyc_rejected"
+            ? "Your ID verification was rejected. Contact support before withdrawing."
+            : "Verify your ID first — complete your account page's ID verification, then try again.",
+        );
+      } else if (res.status === 409 && b.error === "kyc_pending") {
+        setError("Your ID verification is still under review. Try again shortly.");
+      } else {
+        setError(
+          b.error === "insufficient_funds"
+            ? "Not enough available balance."
+            : b.error === "resend_cooldown"
+              ? "Please wait a minute before requesting a new code."
+              : "Could not request withdrawal. Try again.",
+        );
+      }
+      setBusy(false);
     } catch {
       setError("Network error. Please try again.");
       setBusy(false);
     }
   }
+
+  async function submitCode() {
+    if (!/^\d{6}$/.test(code) || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/wallet/withdraw", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body(), challengeId, code }),
+      });
+      const b = await res.json().catch(() => ({}));
+      if (res.ok && b.step === "reserved") {
+        setDoneRef(b.ref as string);
+        onSuccess();
+        setBusy(false);
+        return;
+      }
+      const msg =
+        b.error === "invalid_code" || b.error === "too_many_attempts"
+          ? "That code is wrong or has expired. Request a new one."
+          : b.error === "amount_mismatch"
+            ? "This code was issued for a different amount. Start again."
+            : b.error === "challenge_expired" || b.error === "challenge_consumed"
+              ? "That code has expired. Request a new one."
+              : "Could not confirm the code. Try again.";
+      setError(msg);
+      setBusy(false);
+    } catch {
+      setError("Network error. Please try again.");
+      setBusy(false);
+    }
+  }
+
+  async function submit() {
+    if (step === "code") {
+      await submitCode();
+    } else {
+      await requestChallenge();
+    }
+  }
+
 
   if (doneRef) {
     return (
@@ -139,33 +221,129 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
         <div className="flex flex-col items-center py-4 text-center">
           <ShieldCheck className="h-12 w-12 text-gold" aria-hidden />
           <p className="mt-3 font-semibold text-ink">Your request is in the review queue.</p>
-          <p className="mt-2 text-sm text-ink-muted">Reference <span className="font-mono text-gold">{doneRef}</span>. Funds are held now and will be paid to your bank or returned within 1–3 business days.</p>
-          <button type="button" onClick={onClose} className="mt-5 min-h-12 w-full rounded-xl bg-gold font-semibold text-[#111111]">Done</button>
+          <p className="mt-2 text-sm text-ink-muted">
+            Reference <span className="font-mono text-gold">{doneRef}</span>. Funds are held now and will be paid
+            to your bank or returned within 1–3 business days.
+          </p>
+          <button type="button" onClick={onClose} className="mt-5 min-h-12 w-full rounded-xl bg-gold font-semibold text-[#111111]">
+            Done
+          </button>
         </div>
       </ModalShell>
     );
   }
 
   return (
-    <ModalShell title="Withdraw" onClose={onClose}>
-      <p className="text-sm text-ink-muted">Manual review for every payout. Fee is ₦100 under ₦10,000, ₦200 above. Withdrawals are paid within 1–3 business days.</p>
-      <label className="mt-4 block text-xs font-semibold uppercase tracking-wider text-gold" htmlFor="withdraw-amount">Amount (₦)</label>
-      <input id="withdraw-amount" type="number" min={500} step={1} inputMode="numeric" placeholder="10,000" value={amount} onChange={(e) => setAmount(e.target.value)}
-        className="mt-2 min-h-12 w-full rounded-xl border border-gold/25 bg-[#0b0b0b] px-4 text-lg text-ink outline-none focus:border-gold/60" autoFocus />
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <Field label="Bank name" value={bankName} onChange={setBankName} placeholder="GTBank" />
-        <Field label="Bank code" value={bankCode} onChange={setBankCode} placeholder="058" mono />
-      </div>
-      <Field label="Account number (NUBAN)" value={accountNumber} onChange={(v) => setAccountNumber(v.replace(/\D/g, "").slice(0, 10))} placeholder="0000000000" mono className="mt-3" inputMode="numeric" />
-      <Field label="Account name" value={accountName} onChange={setAccountName} placeholder="Name shown by your bank" className="mt-3" />
-      {amountMinor > 0 && (
-        <p className="mt-3 text-xs text-ink-muted">Fee {formatMoney(fee / 100, "NGN")} · You receive <span className="font-semibold text-ink">{formatMoney(Math.max(0, amountMinor - fee) / 100, "NGN")}</span></p>
+    <ModalShell title={step === "code" ? "Enter your code" : "Withdraw"} onClose={onClose}>
+      {step === "details" ? (
+        <>
+          <p className="text-sm text-ink-muted">
+            Manual review for every payout. You&apos;ll confirm with a one-time code sent to your email. Fee is ₦100
+            under ₦10,000, ₦200 above. Withdrawals are paid within 1–3 business days.
+          </p>
+          <label className="mt-4 block text-xs font-semibold uppercase tracking-wider text-gold" htmlFor="withdraw-amount">
+            Amount (₦)
+          </label>
+          <input
+            id="withdraw-amount"
+            type="number"
+            min={500}
+            step={1}
+            inputMode="numeric"
+            placeholder="10,000"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            className="mt-2 min-h-12 w-full rounded-xl border border-gold/25 bg-[#0b0b0b] px-4 text-lg text-ink outline-none focus:border-gold/60"
+            autoFocus
+          />
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <Field label="Bank name" value={bankName} onChange={setBankName} placeholder="GTBank" />
+            <Field label="Bank code" value={bankCode} onChange={setBankCode} placeholder="058" mono />
+          </div>
+          <Field
+            label="Account number (NUBAN)"
+            value={accountNumber}
+            onChange={(v) => setAccountNumber(v.replace(/\D/g, "").slice(0, 10))}
+            placeholder="0000000000"
+            mono
+            className="mt-3"
+            inputMode="numeric"
+          />
+          <Field
+            label="Account name"
+            value={accountName}
+            onChange={setAccountName}
+            placeholder="Name shown by your bank"
+            className="mt-3"
+          />
+          {amountMinor > 0 && (
+            <p className="mt-3 text-xs text-ink-muted">
+              Fee {formatMoney(fee / 100, "NGN")} · You receive{" "}
+              <span className="font-semibold text-ink">{formatMoney(Math.max(0, amountMinor - fee) / 100, "NGN")}</span>
+            </p>
+          )}
+          {error && <p role="alert" className="mt-3 text-sm text-danger-bright">{error}</p>}
+          <button
+            type="button"
+            disabled={!valid || busy}
+            onClick={() => void submit()}
+            className="mt-5 min-h-12 w-full rounded-xl bg-gold font-semibold text-[#111111] transition-opacity disabled:opacity-40"
+          >
+            {busy ? "Reserving funds…" : "Request withdrawal"}
+          </button>
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-ink-muted">
+            We sent a 6-digit code to your {channel === "sms" ? "phone" : "email"}. It expires in 5 minutes and can
+            be used once.
+          </p>
+          <label className="mt-4 block text-xs font-semibold uppercase tracking-wider text-gold" htmlFor="otp-code">
+            6-digit code
+          </label>
+          <input
+            id="otp-code"
+            inputMode="numeric"
+            maxLength={6}
+            autoFocus
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            placeholder="000000"
+            className="mt-2 min-h-12 w-full rounded-xl border border-gold/25 bg-[#0b0b0b] px-4 text-center font-mono text-2xl tracking-[0.4em] text-ink outline-none focus:border-gold/60"
+          />
+          {error && <p role="alert" className="mt-3 text-sm text-danger-bright">{error}</p>}
+          <button
+            type="button"
+            disabled={!/^\d{6}$/.test(code) || busy}
+            onClick={() => void submitCode()}
+            className="mt-5 min-h-12 w-full rounded-xl bg-gold font-semibold text-[#111111] transition-opacity disabled:opacity-40"
+          >
+            {busy ? "Confirming…" : "Confirm withdrawal"}
+          </button>
+          <div className="mt-3 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                setStep("details");
+                setCode("");
+                setChallengeId("");
+                setError("");
+              }}
+              className="text-xs text-ink-muted underline"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              disabled={resendCooldown > 0 || busy}
+              onClick={() => void requestChallenge()}
+              className="text-xs font-semibold text-gold underline disabled:opacity-40"
+            >
+              {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend code"}
+            </button>
+          </div>
+        </>
       )}
-      {error && <p role="alert" className="mt-3 text-sm text-danger-bright">{error}</p>}
-      <button type="button" disabled={!valid || busy} onClick={() => void submit()}
-        className="mt-5 min-h-12 w-full rounded-xl bg-gold font-semibold text-[#111111] transition-opacity disabled:opacity-40">
-        {busy ? "Reserving funds…" : "Request withdrawal"}
-      </button>
     </ModalShell>
   );
 }

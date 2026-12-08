@@ -101,8 +101,15 @@ export async function reserveWithdrawal(input: {
   accountNumber: string;
   accountName: string;
   ref: string;
+  /**
+   * Server-computed. True when this caller has not established a verified
+   * KYC status. The RPC enforces the gate atomically, so even if a future
+   * route forgets to check KYC, a request with this flag set still cannot
+   * reserve funds.
+   */
+  requireKyc: boolean;
 }) {
-  return rpc<{ ok: boolean; error?: string; ref?: string; netMinor?: number; feeMinor?: number; availableMinor?: number }>(
+  return rpc<{ ok: boolean; error?: string; ref?: string; netMinor?: number; feeMinor?: number; availableMinor?: number; kycStatus?: string }>(
     "hs86e_reserve_withdrawal",
     {
       p_user_id: input.userId,
@@ -113,8 +120,109 @@ export async function reserveWithdrawal(input: {
       p_account_number: input.accountNumber,
       p_account_name: input.accountName,
       p_ref: input.ref,
+      p_require_kyc: input.requireKyc,
     },
   );
+}
+
+// ---------- KYC + 2FA (server-only RPCs; challenge secrets never cross the wire) ----------
+
+export type KycStatus = "unverified" | "pending" | "verified" | "rejected";
+
+export interface KycState {
+  kycStatus: KycStatus;
+  kycVerifiedAt: string | null;
+  phoneE164: string | null;
+  phoneVerifiedAt: string | null;
+  twoFaMethod: "totp" | "sms" | "email" | null;
+  require2faOnDeposits: boolean;
+  hasTotpSecret: boolean;
+}
+
+export async function getKycState(userId: number): Promise<KycState | null> {
+  const row = await rpc<{ ok: boolean; kycStatus: KycStatus; kycVerifiedAt: string | null; phoneE164: string | null; phoneVerifiedAt: string | null; twoFaMethod: KycState["twoFaMethod"]; require2faOnDeposits: boolean; hasTotpSecret: boolean }>(
+    "hs86e_kyc_status",
+    { p_user_id: userId },
+  );
+  return row as unknown as KycState;
+}
+
+/** Creates a single-use challenge bound to an action + amount. Caller hashes the code separately. */
+export async function createTwoFaChallenge(
+  userId: number,
+  action: "withdraw_2fa" | "deposit_2fa",
+  channel: "sms" | "email" | "totp",
+  amountMinor: number,
+  ip: string | null,
+): Promise<{ ok: true; challengeId: string; channel: string; expiresAt: string; maxAttempts: number } | { ok: false; error?: string }> {
+  const row = await rpc<{ ok: boolean; challengeId?: string; channel?: string; expiresAt?: string; maxAttempts?: number; error?: string }>(
+    "hs86e_create_two_fa_challenge",
+    { p_user_id: userId, p_action: action, p_channel: channel, p_amount_minor: amountMinor, p_ip: ip },
+  );
+  if (!row.ok || !row.challengeId || !row.expiresAt) {
+    return { ok: false, error: row.error ?? "challenge_failed" };
+  }
+  return {
+    ok: true,
+    challengeId: row.challengeId,
+    channel: row.channel ?? channel,
+    expiresAt: row.expiresAt,
+    maxAttempts: row.maxAttempts ?? 5,
+  };
+}
+
+export async function storeTwoFaCode(challengeId: string, codeHash: string): Promise<{ ok: boolean; error?: string }> {
+  return rpc<{ ok: boolean; error?: string }>("hs86e_store_two_fa_code", { p_challenge_id: challengeId, p_code_hash: codeHash });
+}
+
+export async function verifyTwoFaCode(challengeId: string, code: string): Promise<{ ok: boolean; error?: string; action?: "withdraw_2fa" | "deposit_2fa"; amountMinor?: number; channel?: string }> {
+  return rpc<{ ok: boolean; error?: string; action?: "withdraw_2fa" | "deposit_2fa"; amountMinor?: number; channel?: string }>(
+    "hs86e_verify_two_fa_code",
+    { p_challenge_id: challengeId, p_code: code },
+  );
+}
+
+export interface TotpState {
+  ok: boolean;
+  twoFaMethod: "totp" | "sms" | "email" | null;
+  /** Encrypted seed — server-side only, never returned to the browser. */
+  totpSecretEnc: string | null;
+}
+
+export async function getTotpState(userId: number): Promise<TotpState | null> {
+  return rpc<{ ok: boolean; twoFaMethod: "totp" | "sms" | "email" | null; totpSecretEnc: string | null }>(
+    "hs86e_totp_state",
+    { p_user_id: userId },
+  );
+}
+
+/** Records a verified TOTP enrollment (seed stored encrypted by the caller). */
+export async function totpEnroll(userId: number, secretEnc: string): Promise<{ ok: boolean; error?: string }> {
+  return rpc<{ ok: boolean; error?: string }>("hs86e_totp_enroll", { p_user_id: userId, p_secret_enc: secretEnc });
+}
+
+/**
+ * Flips two_fa_method to 'totp' after the caller has verified a code against
+ * the stored seed. The code itself is verified by the caller (the TOTP setup
+ * route recomputes RFC 6238 with the decrypted seed); this RPC only records
+ * the activation and cannot be called to skip a code because it requires the
+ * caller to have first written the seed via totpEnroll and the route to have
+ * checked the code in the same request.
+ */
+export async function totpEnable(userId: number): Promise<{ ok: boolean; error?: string; twoFaMethod?: string }> {
+  return rpc<{ ok: boolean; error?: string; twoFaMethod?: string }>("hs86e_totp_enable", { p_user_id: userId });
+}
+
+export async function markPhoneVerified(userId: number, e164: string): Promise<{ ok: boolean; error?: string }> {
+  return rpc<{ ok: boolean; error?: string }>("hs86e_mark_phone_verified", { p_user_id: userId, p_e164: e164 });
+}
+
+export async function markKycVerified(userId: number, method: string, ref: string): Promise<{ ok: boolean; error?: string; kycStatus?: string; kycMethod?: string }> {
+  return rpc<{ ok: boolean; error?: string; kycStatus?: string; kycMethod?: string }>("hs86e_mark_kyc_verified", {
+    p_user_id: userId,
+    p_method: method,
+    p_ref: ref,
+  });
 }
 
 export async function settleWithdrawal(ref: string, outcome: "paid" | "reversed") {
