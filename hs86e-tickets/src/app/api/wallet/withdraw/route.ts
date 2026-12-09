@@ -9,10 +9,13 @@ import {
   createTwoFaChallenge,
   getKycState,
   reserveWithdrawal,
+  smsSendAllowed,
+  recordSmsSend,
   storeTwoFaCode,
   verifyTwoFaCode,
 } from "@/lib/wallet/store";
 import { generateOtp, hashOtp } from "@/lib/wallet/otp";
+import { sendTermiiSms } from "@/lib/wallet/termii";
 
 export const dynamic = "force-dynamic";
 
@@ -135,7 +138,10 @@ export async function POST(request: Request) {
   }
 
   const ip = clientIp(request);
-  const created = await createTwoFaChallenge(userId, "withdraw_2fa", "email", body.amountMinor, ip);
+  // Honour the user's active method, falling back to email when the chosen
+  // channel is not usable (no verified phone for SMS, no secret for TOTP).
+  const channel = await resolveChannel(kyc);
+  const created = await createTwoFaChallenge(userId, "withdraw_2fa", channel, body.amountMinor, ip);
   if (!created.ok) {
     const status = created.error === "resend_cooldown" ? 429 : 400;
     return NextResponse.json(
@@ -144,14 +150,11 @@ export async function POST(request: Request) {
     );
   }
 
-  // Email OTP works with no enrolment. When the user has chosen SMS as their
-  // 2FA method, this route sends via Termii in the follow-on; for now SMS
-  // method is not yet active, so email is the only channel.
-  const sent = await sendChallengeCode(created, auth.session.user.email);
+  const sent = await sendChallengeCode(created, auth.session.user, kyc, channel, userId);
   if (!sent.ok) {
     console.error("[hs86e] 2FA challenge delivery failed:", sent.error);
     return NextResponse.json(
-      { error: "could_not_send_2fa", challengeId: created.challengeId, channel: "email" },
+      { error: "could_not_send_2fa", challengeId: created.challengeId, channel },
       { status: 502 },
     );
   }
@@ -160,7 +163,7 @@ export async function POST(request: Request) {
     ok: true,
     step: "2fa",
     challengeId: created.challengeId,
-    channel: "email",
+    channel,
     expiresAt: created.expiresAt,
   });
 }
@@ -182,17 +185,60 @@ async function verifyChallenge(
   return { ok: true };
 }
 
+/**
+ * The channel the user is actually set up to use. Email is the fallback:
+ * it needs no enrolment. SMS needs a verified phone; TOTP needs an enrolled
+ * secret. If the stored method is not usable, we fall back rather than fail
+ * the whole withdrawal.
+ */
+async function resolveChannel(
+  kyc: Awaited<ReturnType<typeof getKycState>>,
+): Promise<"sms" | "email" | "totp"> {
+  if (kyc?.twoFaMethod === "sms" && kyc.phoneE164) return "sms";
+  if (kyc?.twoFaMethod === "totp" && kyc.hasTotpSecret) return "totp";
+  return "email";
+}
+
 /** Creates a challenge, stores its hash, and delivers the plaintext code. */
 async function sendChallengeCode(
   challenge: { challengeId: string; expiresAt: string },
-  email: string,
+  user: { email: string },
+  kyc: Awaited<ReturnType<typeof getKycState>>,
+  channel: "sms" | "email" | "totp",
+  userId: number,
 ): Promise<{ ok: boolean; error?: string }> {
   const code = generateOtp();
   const stored = await storeTwoFaCode(challenge.challengeId, hashOtp(code));
   if (!stored.ok) return { ok: false, error: stored.error ?? "store_failed" };
 
+  if (channel === "sms") {
+    const phone = kyc?.phoneE164;
+    if (!phone) return { ok: false, error: "no_verified_phone" };
+
+    // Per-number rate limit before Termii (3 per 10 min, 20 per day).
+    const allowed = await smsSendAllowed(userId, phone, "withdraw_2fa");
+    if (!allowed.ok) {
+      return { ok: false, error: allowed.error ?? "sms_rate_limit" };
+    }
+
+    const sent = await sendTermiiSms({
+      to: phone.slice(1), // Termii wants international format without "+"
+      message: `HS86E withdrawal code: ${code}. It expires in 5 minutes. Do not share it.`,
+    });
+    if (!sent.ok) {
+      console.error(JSON.stringify({ ns: "withdraw-2fa", outcome: "send_failed", error: sent.error }));
+      return { ok: false, error: sent.error };
+    }
+
+    // Record only after Termii accepts, so an outage does not burn the cap.
+    await recordSmsSend(userId, phone, "withdraw_2fa").catch((err) => {
+      console.error("[hs86e] could not record withdrawal SMS:", err instanceof Error ? err.message : err);
+    });
+    return { ok: true };
+  }
+
   try {
-    await sendEmailCode(email, code);
+    await sendEmailCode(user.email, code);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "send_failed" };
   }

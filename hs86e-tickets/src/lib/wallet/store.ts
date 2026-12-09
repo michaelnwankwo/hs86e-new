@@ -140,17 +140,26 @@ export interface KycState {
 }
 
 export async function getKycState(userId: number): Promise<KycState | null> {
-  const row = await rpc<{ ok: boolean; kycStatus: KycStatus; kycVerifiedAt: string | null; phoneE164: string | null; phoneVerifiedAt: string | null; twoFaMethod: KycState["twoFaMethod"]; require2faOnDeposits: boolean; hasTotpSecret: boolean }>(
-    "hs86e_kyc_status",
-    { p_user_id: userId },
-  );
+  const row = await rpc<{
+    ok: boolean;
+    kycStatus: KycStatus;
+    kycVerifiedAt: string | null;
+    phoneE164: string | null;
+    phoneVerifiedAt: string | null;
+    twoFaMethod: KycState["twoFaMethod"];
+    require2faOnDeposits: boolean;
+    hasTotpSecret: boolean;
+  }>("hs86e_kyc_status", { p_user_id: userId });
   return row as unknown as KycState;
 }
+
+/** Actions the challenge table can carry. 'phone_verify' is new (SMS phone check). */
+export type TwoFaAction = "withdraw_2fa" | "deposit_2fa" | "phone_verify";
 
 /** Creates a single-use challenge bound to an action + amount. Caller hashes the code separately. */
 export async function createTwoFaChallenge(
   userId: number,
-  action: "withdraw_2fa" | "deposit_2fa",
+  action: TwoFaAction,
   channel: "sms" | "email" | "totp",
   amountMinor: number,
   ip: string | null,
@@ -171,12 +180,36 @@ export async function createTwoFaChallenge(
   };
 }
 
+/** Create a phone_verify challenge bound to a number (see SQL). */
+export async function createPhoneChallenge(
+  userId: number,
+  phoneE164: string,
+): Promise<{ ok: boolean; challengeId?: string; channel?: string; expiresAt?: string; maxAttempts?: number; error?: string }> {
+  return rpc<{ ok: boolean; challengeId?: string; channel?: string; expiresAt?: string; maxAttempts?: number; error?: string }>(
+    "hs86e_create_phone_challenge",
+    { p_user_id: userId, p_phone_e164: phoneE164 },
+  );
+}
+
+export async function phoneChallengeInfo(
+  challengeId: string,
+): Promise<{ ok: boolean; phoneE164?: string | null; error?: string }> {
+  const row = await rpc<{ ok: boolean; phoneE164?: string | null; error?: string }>(
+    "hs86e_phone_challenge_info",
+    { p_challenge_id: challengeId },
+  );
+  return { ok: row.ok, phoneE164: row.phoneE164 ?? null, error: row.error };
+}
+
 export async function storeTwoFaCode(challengeId: string, codeHash: string): Promise<{ ok: boolean; error?: string }> {
   return rpc<{ ok: boolean; error?: string }>("hs86e_store_two_fa_code", { p_challenge_id: challengeId, p_code_hash: codeHash });
 }
 
-export async function verifyTwoFaCode(challengeId: string, code: string): Promise<{ ok: boolean; error?: string; action?: "withdraw_2fa" | "deposit_2fa"; amountMinor?: number; channel?: string }> {
-  return rpc<{ ok: boolean; error?: string; action?: "withdraw_2fa" | "deposit_2fa"; amountMinor?: number; channel?: string }>(
+export async function verifyTwoFaCode(
+  challengeId: string,
+  code: string,
+): Promise<{ ok: boolean; error?: string; action?: TwoFaAction; amountMinor?: number; channel?: string }> {
+  return rpc<{ ok: boolean; error?: string; action?: TwoFaAction; amountMinor?: number; channel?: string }>(
     "hs86e_verify_two_fa_code",
     { p_challenge_id: challengeId, p_code: code },
   );
@@ -213,8 +246,116 @@ export async function totpEnable(userId: number): Promise<{ ok: boolean; error?:
   return rpc<{ ok: boolean; error?: string; twoFaMethod?: string }>("hs86e_totp_enable", { p_user_id: userId });
 }
 
-export async function markPhoneVerified(userId: number, e164: string): Promise<{ ok: boolean; error?: string }> {
-  return rpc<{ ok: boolean; error?: string }>("hs86e_mark_phone_verified", { p_user_id: userId, p_e164: e164 });
+/**
+ * Switch the active 2FA method. Server-only and code-gated: the route must
+ * have just verified a challenge for that channel, so a customer cannot set
+ * 'sms' or 'totp' without proving control of that channel. 'email' is the
+ * fallback and needs no code.
+ */
+export async function setTwoFaMethod(
+  userId: number,
+  method: "totp" | "sms" | "email",
+  verifiedChallenge: boolean,
+): Promise<{ ok: boolean; error?: string; twoFaMethod?: string }> {
+  return rpc<{ ok: boolean; error?: string; twoFaMethod?: string }>("hs86e_set_two_fa_method", {
+    p_user_id: userId,
+    p_method: method,
+    p_verified_challenge: verifiedChallenge,
+  });
+}
+
+/**
+ * Save a phone number after its Termii OTP was verified. Normalises to
+ * E.164 and stores phone_verified_at. Never returns the raw number to logs.
+ */
+export async function markPhoneVerified(
+  userId: number,
+  e164: string,
+  reason = "termii_otp",
+): Promise<{ ok: boolean; error?: string; phoneE164?: string | null }> {
+  const row = await rpc<{ ok: boolean; error?: string; phoneE164?: string | null }>(
+    "hs86e_mark_phone_verified",
+    { p_user_id: userId, p_e164: e164, p_reason: reason },
+  );
+  return { ok: row.ok, error: row.error, phoneE164: row.phoneE164 ?? null };
+}
+
+/**
+ * Deposit 2FA decision, read from the database policy row (not the app's
+ * env). Fail-closed: any error means "2FA required".
+ */
+export async function depositNeeds2fa(
+  userId: number,
+  amountMinor: number,
+): Promise<{ ok: boolean; required: boolean; reason?: string; error?: string }> {
+  try {
+    const row = await rpc<{ ok: boolean; required?: boolean; reason?: string; error?: string }>(
+      "hs86e_deposit_2fa_required",
+      { p_user_id: userId, p_amount_minor: amountMinor },
+    );
+    if (!row.ok) return { ok: false, required: true, error: row.error ?? "policy_unavailable" };
+    return { ok: true, required: row.required === true, reason: row.reason };
+  } catch (err) {
+    // Missing migration/function: fail closed rather than skip 2FA.
+    const message = err instanceof Error ? err.message : String(err);
+    const code = err instanceof WalletRpcError ? err.code : "wallet_rpc_failed";
+    if (code === "wallet_not_configured" || /does not exist|schema cache|pgrst20[12]/i.test(message)) {
+      return { ok: false, required: true, error: "migration_not_applied" };
+    }
+    return { ok: false, required: true, error: "policy_unavailable" };
+  }
+}
+
+/** Create the single policy row from the deploy env if it does not exist yet. */
+export async function ensureDepositPolicy(): Promise<void> {
+  const db = supabaseAdmin();
+  if (!db) throw new WalletRpcError("policy_not_configured", "small_deposit_settings", "Supabase is not configured");
+  const { data, error } = await db
+    .from("small_deposit_settings")
+    .select("floor_minor, daily_cap_minor")
+    .eq("id", 1)
+    .maybeSingle();
+  if (error) throw new WalletRpcError("policy_read_failed", "small_deposit_settings", error.message);
+  if (data) return;
+  const { error: insertError } = await db
+    .from("small_deposit_settings")
+    .upsert(
+      {
+        id: 1,
+        floor_minor: Number(process.env.SMALL_DEPOSIT_MINOR ?? 100_000),
+        daily_cap_minor: Number(process.env.SMALL_DEPOSIT_DAILY_CAP_MINOR ?? 500_000),
+      },
+      { onConflict: "id" },
+    );
+  if (insertError) {
+    throw new WalletRpcError("policy_write_failed", "small_deposit_settings", insertError.message);
+  }
+}
+
+/** May this SMS go out right now? Call before Termii. */
+export async function smsSendAllowed(
+  userId: number,
+  phoneE164: string,
+  purpose = "otp",
+): Promise<{ ok: boolean; error?: string; retryAfter?: number }> {
+  const row = await rpc<{ ok: boolean; error?: string; retryAfter?: number }>(
+    "hs86e_sms_send_allowed",
+    { p_user_id: userId, p_phone_e164: phoneE164, p_purpose: purpose },
+  );
+  return { ok: row.ok, error: row.error, retryAfter: row.retryAfter };
+}
+
+/** Record a send AFTER Termii accepted it (never on failure). */
+export async function recordSmsSend(
+  userId: number,
+  phoneE164: string,
+  purpose = "otp",
+): Promise<{ ok: boolean; error?: string }> {
+  const row = await rpc<{ ok: boolean; error?: string }>(
+    "hs86e_record_sms_send",
+    { p_user_id: userId, p_phone_e164: phoneE164, p_purpose: purpose },
+  );
+  return { ok: row.ok, error: row.error };
 }
 
 export async function markKycVerified(userId: number, method: string, ref: string): Promise<{ ok: boolean; error?: string; kycStatus?: string; kycMethod?: string }> {
@@ -223,6 +364,44 @@ export async function markKycVerified(userId: number, method: string, ref: strin
     p_method: method,
     p_ref: ref,
   });
+}
+
+/**
+ * Records a KYC submission for the signed-in customer.
+ *
+ * This is an INTAKE action only: it appends a submission row and can move KYC
+ * to 'pending'. It can never set 'verified' — there is no KYC provider wired
+ * in, so self-service verification would let anyone bypass the gate. A real
+ * 'verified' still comes from hs86e_mark_kyc_verified (ops) or a provider.
+ */
+export async function submitKyc(
+  userId: number,
+  input: { documentType: string; documentReference?: string | null; note?: string | null },
+): Promise<{ ok: boolean; error?: string; submissionId?: string; kycStatus?: KycStatus; alreadyVerified?: boolean; appendedToExisting?: boolean }> {
+  const row = await rpc<{
+    ok: boolean;
+    error?: string;
+    submissionId?: string;
+    kycStatus?: KycStatus;
+    already_verified?: boolean;
+    appended_to_existing?: boolean;
+  }>(
+    "hs86e_submit_kyc",
+    {
+      p_user_id: userId,
+      p_document_type: input.documentType,
+      p_document_reference: input.documentReference ?? null,
+      p_note: input.note ?? null,
+    },
+  );
+  return {
+    ok: row.ok,
+    error: row.error,
+    submissionId: row.submissionId,
+    kycStatus: row.kycStatus,
+    alreadyVerified: row.already_verified ?? false,
+    appendedToExisting: row.appended_to_existing ?? false,
+  };
 }
 
 export async function settleWithdrawal(ref: string, outcome: "paid" | "reversed") {
@@ -471,7 +650,6 @@ export async function createEventSubmission(input: EventSubmissionInput) {
 export type EventSubmissionRow = {
   id: string;
   title: string;
-  category: string | null;
   status: string;
   fee_minor: number;
   fee_ref: string | null;
@@ -484,7 +662,7 @@ export async function listEventSubmissions(userId: number, limit = 10) {
   if (!db) throw new Error("supabase_not_configured");
   const { data, error } = await db
     .from("event_submissions")
-    .select("id, title, category, status, fee_minor, fee_ref, starts_at, created_at")
+    .select("id, title, status, fee_minor, fee_ref, starts_at, created_at")
     .eq("user_id", userId)
     .order("created_at", { ascending: false })
     .limit(limit);

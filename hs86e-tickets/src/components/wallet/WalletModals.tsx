@@ -45,10 +45,14 @@ export function DepositModal({ onClose }: { onClose: () => void }) {
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [step, setStep] = useState<"amount" | "code">("amount");
+  const [challengeId, setChallengeId] = useState("");
+  const [channel, setChannel] = useState("email");
+  const [code, setCode] = useState("");
   const amountMinor = Math.round(Number(amount || 0) * 100);
   const valid = Number.isInteger(amountMinor) && amountMinor >= 10_000 && amountMinor <= 500_000_000;
 
-  async function submit() {
+  async function start() {
     if (!valid || busy) return;
     setBusy(true);
     setError("");
@@ -64,7 +68,44 @@ export function DepositModal({ onClose }: { onClose: () => void }) {
         setBusy(false);
         return;
       }
+      if (body.step === "2fa") {
+        setChallengeId(body.challengeId as string);
+        setChannel(body.channel ?? "email");
+        setStep("code");
+        setBusy(false);
+        return;
+      }
+      // Small-deposit exemption: the server returned the payment link directly.
       window.location.assign(body.url as string); // hosted checkout — cards never touch our origin
+    } catch {
+      setError("Network error. Please try again.");
+      setBusy(false);
+    }
+  }
+
+  async function submitCode() {
+    if (!/^\d{6}$/.test(code) || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/wallet/deposit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amountMinor, challengeId, code }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(
+          body?.error === "invalid_code" || body?.error === "too_many_attempts"
+            ? "That code is wrong or has expired. Try again."
+            : body?.error === "amount_mismatch"
+              ? "This code was issued for a different amount. Start again."
+              : "Could not confirm the code. Try again.",
+        );
+        setBusy(false);
+        return;
+      }
+      window.location.assign(body.url as string);
     } catch {
       setError("Network error. Please try again.");
       setBusy(false);
@@ -85,10 +126,28 @@ export function DepositModal({ onClose }: { onClose: () => void }) {
           </button>
         ))}
       </div>
+      {step === "code" && (
+        <div className="mt-4 rounded-xl border border-gold/25 bg-[#0b0b0b] p-3">
+          <p className="text-xs text-ink-muted">
+            We sent a 6-digit code to your {channel === "sms" ? "phone" : "email"}. It expires in 5 minutes.
+          </p>
+          <label className="mt-3 block text-xs font-semibold uppercase tracking-wider text-gold" htmlFor="deposit-otp">6-digit code</label>
+          <input id="deposit-otp" inputMode="numeric" maxLength={6} autoFocus value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            placeholder="000000"
+            className="mt-2 min-h-12 w-full rounded-xl border border-gold/25 bg-[#111111] px-4 text-center font-mono text-xl tracking-[0.4em] text-ink outline-none focus:border-gold/60" />
+          <div className="mt-3 flex items-center justify-between">
+            <button type="button" onClick={() => { setStep("amount"); setCode(""); setChallengeId(""); setError(""); }}
+              className="text-xs font-semibold text-ink-muted underline">Back</button>
+            <button type="button" onClick={() => void start()} disabled={busy}
+              className="text-xs font-semibold text-gold underline disabled:opacity-40">Restart</button>
+          </div>
+        </div>
+      )}
       {error && <p role="alert" className="mt-3 text-sm text-danger-bright">{error}</p>}
-      <button type="button" disabled={!valid || busy} onClick={() => void submit()}
+      <button type="button" disabled={!valid || busy} onClick={() => (step === "code" ? void submitCode() : void start())}
         className="mt-5 min-h-12 w-full rounded-xl bg-gold font-semibold text-[#111111] transition-opacity disabled:opacity-40">
-        {busy ? "Contacting Flutterwave…" : valid ? `Pay ${formatMoney(amountMinor / 100, "NGN")}` : "Enter at least ₦100"}
+        {busy ? (step === "code" ? "Confirming code…" : "Contacting Flutterwave…") : step === "code" ? `Confirm ${formatMoney(amountMinor / 100, "NGN")}` : valid ? `Pay ${formatMoney(amountMinor / 100, "NGN")}` : "Enter at least ₦100"}
       </button>
     </ModalShell>
   );
@@ -153,10 +212,12 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
         setError(
           b.error === "kyc_rejected"
             ? "Your ID verification was rejected. Contact support before withdrawing."
-            : "Verify your ID first — complete your account page's ID verification, then try again.",
+            : "Verify your ID first. Open your account, choose “Verify ID” on the Identity section, then try again.",
         );
       } else if (res.status === 409 && b.error === "kyc_pending") {
         setError("Your ID verification is still under review. Try again shortly.");
+      } else if (b.error === "amount_too_large") {
+        setError("That amount is above the ₦100,000 per-withdrawal limit. Split it into smaller requests.");
       } else {
         setError(
           b.error === "insufficient_funds"

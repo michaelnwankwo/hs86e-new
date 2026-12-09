@@ -324,7 +324,7 @@ declare
   user_sends int;
   ip_sends int;
 begin
-  if p_action not in ('withdraw_2fa', 'deposit_2fa') then
+  if p_action not in ('withdraw_2fa', 'deposit_2fa', 'phone_verify') then
     return jsonb_build_object('ok', false, 'error', 'invalid_action');
   end if;
   if p_channel not in ('sms', 'email', 'totp') then

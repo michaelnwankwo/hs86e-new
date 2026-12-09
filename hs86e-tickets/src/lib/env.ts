@@ -103,6 +103,33 @@ const schema = z.object({
    * table. Set false only for a controlled rollback.
    */
   TWO_FA_ENABLED: z.string().optional().transform((v) => (v === undefined ? true : v === "true" || v === "1")),
+  /** Deposit 2FA small-deposit floor (kobo). Default ₦1,000. */
+  SMALL_DEPOSIT_MINOR: z
+    .string()
+    .optional()
+    .transform((v) => {
+      if (v === undefined || v === "") return undefined;
+      const n = Number(v);
+      return Number.isInteger(n) && n > 0 ? n : undefined;
+    }),
+  /** Rolling 24h deposit cap (kobo) that re-triggers 2FA. Default ₦5,000. */
+  SMALL_DEPOSIT_DAILY_CAP_MINOR: z
+    .string()
+    .optional()
+    .transform((v) => {
+      if (v === undefined || v === "") return undefined;
+      const n = Number(v);
+      return Number.isInteger(n) && n > 0 ? n : undefined;
+    }),
+  /** KYC automated ID verification (Dojah). Off by default. */
+  KYC_ENABLED: z.string().optional().transform((v) => v === "true" || v === "1"),
+  DOJAH_APP_ID: optionalString,
+  DOJAH_SECRET_KEY: optionalString,
+  DOJAH_BASE_URL: optionalUrl,
+  /** Termii SMS. Off when the key or sender ID is missing. */
+  TERMII_API_KEY: optionalString,
+  TERMII_BASE_URL: optionalUrl,
+  TERMII_SENDER_ID: optionalString,
   CREATE_PUBLISH_FEE_MINOR: z.string().optional().transform((v) => {
     if (v === undefined) return undefined;
     const n = Number(v);
@@ -152,6 +179,15 @@ export function getEnv(): AppEnv {
     WALLET_ENABLED: process.env.WALLET_ENABLED,
     WALLET_FREEZE: process.env.WALLET_FREEZE,
     TWO_FA_ENABLED: process.env.TWO_FA_ENABLED,
+    SMALL_DEPOSIT_MINOR: process.env.SMALL_DEPOSIT_MINOR,
+    SMALL_DEPOSIT_DAILY_CAP_MINOR: process.env.SMALL_DEPOSIT_DAILY_CAP_MINOR,
+    KYC_ENABLED: process.env.KYC_ENABLED,
+    DOJAH_APP_ID: process.env.DOJAH_APP_ID,
+    DOJAH_SECRET_KEY: process.env.DOJAH_SECRET_KEY,
+    DOJAH_BASE_URL: process.env.DOJAH_BASE_URL,
+    TERMII_API_KEY: process.env.TERMII_API_KEY,
+    TERMII_BASE_URL: process.env.TERMII_BASE_URL,
+    TERMII_SENDER_ID: process.env.TERMII_SENDER_ID,
     CREATE_PUBLISH_FEE_MINOR: process.env.CREATE_PUBLISH_FEE_MINOR,
     SUPABASE_URL: process.env.SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -276,6 +312,33 @@ export function walletFrozen() {
 /** Action-level 2FA for withdrawals. Default true (secure-by-default). */
 export function twoFaEnabled() {
   return getEnvSafe().TWO_FA_ENABLED === true;
+}
+
+/**
+ * Small-deposit policy for deposit 2FA. The DB row remains authoritative
+ * once written; these defaults are only the first-run values used by
+ * ensureDepositPolicy.
+ */
+export const DEFAULT_SMALL_DEPOSIT_MINOR = 100_000; // ₦1,000
+export const DEFAULT_SMALL_DEPOSIT_DAILY_CAP_MINOR = 500_000; // ₦5,000 / 24h
+
+export function smallDepositFloorMinor(): number {
+  return getEnvSafe().SMALL_DEPOSIT_MINOR ?? DEFAULT_SMALL_DEPOSIT_MINOR;
+}
+
+export function smallDepositDailyCapMinor(): number {
+  return getEnvSafe().SMALL_DEPOSIT_DAILY_CAP_MINOR ?? DEFAULT_SMALL_DEPOSIT_DAILY_CAP_MINOR;
+}
+
+/** KYC automated ID verification is on only when explicitly enabled. */
+export function kycEnabled() {
+  return getEnvSafe().KYC_ENABLED === true;
+}
+
+/** Termii SMS channel is usable when a key and a sender ID are present. */
+export function termiiConfigured() {
+  const env = getEnvSafe();
+  return Boolean(env.TERMII_API_KEY && env.TERMII_SENDER_ID);
 }
 
 /** Publishing fee for /create (minor units). Default ₦5,000 — override with CREATE_PUBLISH_FEE_MINOR. */

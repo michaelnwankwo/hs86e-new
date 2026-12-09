@@ -33,6 +33,14 @@ export function KycSection() {
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
+  /** True while a KYC submission is in flight. */
+  const [submitting, setSubmitting] = useState(false);
+  /** Phone verification flow state. */
+  const [phone, setPhone] = useState("");
+  const [phoneStep, setPhoneStep] = useState<"idle" | "sent" | "code">("idle");
+  const [phoneChallengeId, setPhoneChallengeId] = useState("");
+  const [phoneCode, setPhoneCode] = useState("");
+  const [phoneSent, setPhoneSent] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -63,7 +71,13 @@ export function KycSection() {
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(body.error === "already_enabled" ? "2FA is already enabled." : "Could not start setup. Try again.");
+        if (body.error === "already_enabled") {
+          setError("2FA is already enabled.");
+        } else if (body.error === "totp_not_configured") {
+          setError("App-based 2FA is not available on this account yet. Contact support if this keeps happening.");
+        } else {
+          setError("Could not start setup. Try again, or contact support if it persists.");
+        }
         return;
       }
       setSecret(body.secret as string);
@@ -72,6 +86,33 @@ export function KycSection() {
       setError("Could not start setup. Try again.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function submitId() {
+    setError("");
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/account/kyc/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ documentType: "other" }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(
+          res.status === 401
+            ? "Your session expired. Sign in again, then try once more."
+            : "Could not submit KYC. Please try again.",
+        );
+        return;
+      }
+      setDone(true);
+      await load();
+    } catch {
+      setError("Network error. Please try again.");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -101,6 +142,106 @@ export function KycSection() {
       await load();
     } catch {
       setError("Something went wrong. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function switchMethod(method: "totp" | "sms" | "email") {
+    setError("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/account/2fa/method", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        // email needs no code; sms/totp require a verified challenge which the
+        // phone/TOTP flows have already confirmed server-side.
+        body: JSON.stringify({ method }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(
+          body.error === "phone_challenge_required"
+            ? "Verify your phone number before choosing SMS."
+            : body.error === "totp_challenge_required"
+              ? "Confirm your app code before choosing the authenticator app."
+              : body.error === "kyc_pending"
+                ? "Your ID is still under review."
+                : "Could not change the 2FA method. Try again.",
+        );
+        return;
+      }
+      setDone(true);
+      await load();
+    } catch {
+      setError("Network error. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendPhoneCode() {
+    setError("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/account/phone/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "send", phone: phone }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(
+          body.error === "resend_cooldown"
+            ? "Please wait a minute before requesting another code."
+            : body.error === "sms_rate_limit" || body.error === "sms_daily_limit"
+              ? "Too many codes sent. Please try again later."
+              : body.error === "invalid_phone"
+                ? "Enter a valid Nigerian phone number."
+                : body.error === "termii_not_configured"
+                  ? "SMS verification is not enabled yet. Use email verification for now."
+                  : "Could not send the code. Try again.",
+        );
+        return;
+      }
+      setPhoneSent(true);
+      setPhoneChallengeId(body.challengeId as string);
+      setPhoneStep("code");
+    } catch {
+      setError("Network error. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmPhoneCode() {
+    if (!/^\d{6}$/.test(phoneCode)) return;
+    setError("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/account/phone/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "confirm", phone, challengeId: phoneChallengeId, code: phoneCode }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(
+          body.error === "invalid_code"
+            ? "That code did not match. Try the current code."
+            : body.error === "too_many_attempts"
+              ? "Too many attempts. Request a new code."
+              : "Could not verify the code. Try again.",
+        );
+        return;
+      }
+      setPhone("");
+      setPhoneSent(false);
+      setPhoneStep("idle");
+      setDone(true);
+      await load();
+    } catch {
+      setError("Network error. Please try again.");
     } finally {
       setBusy(false);
     }
@@ -171,8 +312,7 @@ export function KycSection() {
           {state.kycStatus === "unverified" && (
             <div className="mt-4 rounded-xl border border-gold/25 bg-gold/5 p-3">
               <p className="text-sm text-ink">
-                You can complete your first withdrawal now with an email code. Verify your ID when the wallet asks;
-                verification is free and nothing is charged.
+                Withdrawals need a verified ID. You can start verification now — it is free and nothing is charged.
               </p>
             </div>
           )}
@@ -182,7 +322,43 @@ export function KycSection() {
             </p>
           )}
 
-          <div className="mt-4">
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+            {state.kycStatus !== "verified" && (
+              <button
+                type="button"
+                onClick={() => void submitId()}
+                disabled={submitting}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-gold px-4 text-sm font-semibold text-[#111111] transition-opacity disabled:opacity-40"
+              >
+                {submitting ? "Submitting…" : "Verify ID"}
+              </button>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-gold">2FA method</span>
+              {(
+                [
+                  { value: "email", label: "Email" },
+                  { value: "sms", label: "SMS (phone)" },
+                  { value: "totp", label: "App (TOTP)" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => void switchMethod(opt.value)}
+                  disabled={busy}
+                  aria-pressed={state.twoFaMethod === opt.value}
+                  className={
+                    state.twoFaMethod === opt.value
+                      ? "min-h-11 rounded-xl bg-gold px-3 text-sm font-semibold text-[#111111] disabled:opacity-40"
+                      : "min-h-11 rounded-xl border border-gold/30 px-3 text-sm font-semibold text-gold transition-colors hover:bg-gold/10 disabled:opacity-40"
+                  }
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             {!state.twoFaMethod && !secret && (
               <button
                 type="button"
@@ -194,6 +370,49 @@ export function KycSection() {
                 {busy ? "Starting…" : "Set up app (TOTP)"}
               </button>
             )}
+
+          {/* Phone verification (SMS OTP) — independent of the TOTP flow */}
+          <div className="mt-4 rounded-xl border border-gold/25 bg-[#0b0b0b] p-3">
+            <p className="text-xs font-semibold uppercase tracking-wider text-gold">Phone verification</p>
+            <p className="mt-1 text-xs text-ink-muted">
+              {state.phoneVerifiedAt
+                ? `Verified ${new Date(state.phoneVerifiedAt).toLocaleDateString()}.`
+                : "Add a Nigerian number to receive SMS codes. Needed for SMS 2FA."}
+            </p>
+            {phoneStep === "code" ? (
+              <div className="mt-3">
+                <label className="block text-xs font-semibold uppercase tracking-wider text-gold" htmlFor="phone-code">6-digit code</label>
+                <input id="phone-code" inputMode="numeric" maxLength={6} autoFocus value={phoneCode}
+                  onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="000000"
+                  className="mt-2 min-h-11 w-full rounded-xl border border-gold/25 bg-[#111111] px-4 font-mono text-lg tracking-widest text-ink outline-none focus:border-gold/60" />
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button type="button" onClick={() => void confirmPhoneCode()} disabled={busy || !/^\d{6}$/.test(phoneCode)}
+                    className="min-h-11 rounded-xl bg-gold px-4 font-semibold text-[#111111] disabled:opacity-40">
+                    {busy ? "Checking…" : "Verify phone"}
+                  </button>
+                  <button type="button" onClick={() => { setPhoneStep("sent"); setPhoneCode(""); setError(""); }}
+                    className="min-h-11 rounded-xl border border-gold/25 px-4 text-sm text-ink-muted">Change number</button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="0803 123 4567"
+                  aria-label="Nigerian phone number"
+                  className="min-h-11 w-full rounded-xl border border-gold/25 bg-[#111111] px-4 text-ink outline-none focus:border-gold/60 sm:max-w-xs"
+                />
+                <button type="button" onClick={() => void sendPhoneCode()} disabled={busy || phone.replace(/\D/g, "").length < 10}
+                  className="min-h-11 rounded-xl bg-gold px-4 font-semibold text-[#111111] disabled:opacity-40">
+                  {busy ? "Sending…" : phoneSent ? "Send another code" : "Send code"}
+                </button>
+              </div>
+            )}
+          </div>
 
             {secret && otpauth && (
               <div className="mt-3 rounded-xl border border-gold/25 bg-[#0b0b0b] p-3">
@@ -247,7 +466,15 @@ export function KycSection() {
           </div>
 
           {error && <p role="alert" className="mt-3 text-sm text-danger-bright">{error}</p>}
-          {done && <p role="status" className="mt-3 text-sm text-emerald-400">App-based 2FA is now on.</p>}
+          {done && (
+            <p role="status" className="mt-3 text-sm text-emerald-400">
+              {state.kycStatus === "verified"
+                ? "Your ID is verified."
+                : state.kycStatus === "pending"
+                  ? "Verification submitted. We will update your status when it is reviewed."
+                  : "App-based 2FA is now on."}
+            </p>
+          )}
         </div>
       </div>
       </section>
