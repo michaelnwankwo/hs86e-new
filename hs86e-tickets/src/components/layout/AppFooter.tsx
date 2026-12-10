@@ -9,11 +9,11 @@ import { BRAND } from "@/lib/constants";
  * never sits on top of the final card/button — on any route, at any length.
  *   mobile  pb-28  (7rem)  — dock + safe-area inset
  *   tablet  pb-32  (8rem)
- *   desktop pb-24  (6rem)  — dock is narrower, more slack available
+ *   desktop pb-12  (3rem)  — dock is narrower, more slack available
  */
 export function AppFooter() {
   return (
-    <footer className="w-full px-4 pb-28 pt-8 text-center text-[11px] uppercase tracking-[0.16em] text-ink-dim sm:px-6 sm:pb-32 lg:px-8 lg:pb-24">
+    <footer className="w-full px-4 pb-28 pt-8 text-center text-[11px] uppercase tracking-[0.16em] text-ink-dim sm:px-6 sm:pb-32 lg:px-8 lg:pb-12">
       {BRAND.legalName} · {BRAND.documentId}
     </footer>
   );
