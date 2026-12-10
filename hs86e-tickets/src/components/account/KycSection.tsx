@@ -1,15 +1,32 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ShieldCheck, Loader2, BadgeCheck, Check, Settings2 } from "lucide-react";
+import { ShieldCheck, Loader2, BadgeCheck, Check, Settings2, FileText } from "lucide-react";
 import { ManageTwoFactorModal, type TwoFaOption } from "@/components/account/ManageTwoFactorModal";
+import { VerifyIdModal, type VerifySlip, type VerifyIdType } from "@/components/account/VerifyIdModal";
 
 type KycStatus = "unverified" | "pending" | "verified" | "rejected";
+
+type KycSubmission = {
+  id: string;
+  idType: VerifyIdType | null;
+  /** Masked only, e.g. "NIN-*******6789". */
+  idReference: string | null;
+  hasDocument: boolean;
+  status: string;
+  submittedAt: string;
+  reviewedAt: string | null;
+};
 
 type KycState = {
   ok: boolean;
   kycStatus: KycStatus;
   kycVerifiedAt: string | null;
+  kycRejectedAt: string | null;
+  /** Why ops rejected it; shown to the customer instead of "contact support". */
+  kycRejectionReason: string | null;
+  /** Newest submission, so the card can name the ID on file. */
+  kycSubmission: KycSubmission | null;
   phoneE164: string | null;
   phoneVerifiedAt: string | null;
   twoFaMethod: "totp" | "sms" | "email" | null;
@@ -64,6 +81,20 @@ export function KycSection() {
   const manageTriggerRef = useRef<HTMLButtonElement | null>(null);
   /** True while a KYC submission is in flight. */
   const [submitting, setSubmitting] = useState(false);
+
+  // ---- Verify ID modal ----------------------------------------------------
+  /** True while the "Verify ID" modal is open. */
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  /** Trigger element that regains focus when the verify modal closes. */
+  const verifyTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [idType, setIdType] = useState<VerifyIdType>("nin");
+  const [idNumber, setIdNumber] = useState("");
+  /** Uploaded slip, already stored in the private bucket. */
+  const [slip, setSlip] = useState<VerifySlip>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  /** True when the provider is live, so the button copy can say "Verify now". */
+  const [autoVerify, setAutoVerify] = useState(false);
   /** Phone verification flow state. */
   const [phone, setPhone] = useState("");
   const [phoneStep, setPhoneStep] = useState<"idle" | "sent" | "code">("idle");
@@ -118,21 +149,122 @@ export function KycSection() {
     }
   }
 
+  /**
+   * Upload a slip to the private kyc-documents bucket.
+   *
+   * Upload happens before submit so the submission row can point at a document
+   * that definitely exists. A replaced file is deleted from storage so
+   * abandoned uploads do not pile up.
+   */
+  async function uploadDocument(file: File) {
+    setUploadError("");
+    setError("");
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/account/kyc/upload", { method: "POST", body: form });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setUploadError(
+          res.status === 413
+            ? "That file is over 4MB. Try a smaller photo or a PDF."
+            : body.error === "unsupported_type" || body.error === "type_mismatch"
+              ? "Upload a JPG, PNG, WebP image or a PDF."
+              : body.error === "storage_unavailable"
+                ? "Uploads are not available yet. Enter your number instead."
+                : "Could not upload that file. Try again.",
+        );
+        return;
+      }
+      // Drop the previous object before swapping in the new one.
+      if (slip) void removeStoredDocument(slip.path);
+      setSlip({
+        path: body.path as string,
+        name: file.name,
+        mime: (body.mime as string) ?? file.type,
+        bytes: (body.bytes as number) ?? file.size,
+      });
+    } catch {
+      setUploadError("Network error while uploading. Try again.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  /** Best-effort delete of a stored object; never blocks the UI. */
+  async function removeStoredDocument(path: string) {
+    try {
+      await fetch(`/api/account/kyc/upload?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+    } catch {
+      /* storage cleanup is best-effort */
+    }
+  }
+
+  function removeDocument() {
+    if (slip) void removeStoredDocument(slip.path);
+    setSlip(null);
+    setUploadError("");
+  }
+
+  /** Reset the verify flow, then open the modal. */
+  function openVerify() {
+    setError("");
+    setDone(false);
+    setUploadError("");
+    setVerifyOpen(true);
+    void fetch("/api/account/kyc/config", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => setAutoVerify(Boolean(body?.autoVerify)))
+      .catch(() => setAutoVerify(false));
+  }
+
+  function closeVerify() {
+    setVerifyOpen(false);
+    // Keep a rejected submission's context; only clear transient errors.
+    setError("");
+  }
+
+  /**
+   * Submit the ID for verification.
+   *
+   * A submission always carries evidence: the modal's primary action is
+   * disabled unless there is a valid 11-digit number or an uploaded slip, and
+   * the route + hs86e_submit_kyc both re-check it server-side.
+   */
   async function submitId() {
+    const digits = idNumber.replace(/\D/g, "");
+    const hasNumber = digits.length === 11;
+    if (!hasNumber && !slip) {
+      setError(`Enter your 11-digit ${idType === "nin" ? "NIN" : "BVN"} or upload a slip.`);
+      return;
+    }
     setError("");
     setSubmitting(true);
     try {
       const res = await fetch("/api/account/kyc/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ documentType: "other" }),
+        body: JSON.stringify({
+          documentType: idType,
+          idNumber: hasNumber ? digits : null,
+          documentPath: slip?.path ?? null,
+          documentMime: slip?.mime ?? null,
+          documentBytes: slip?.bytes ?? null,
+        }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(
           res.status === 401
             ? "Your session expired. Sign in again, then try once more."
-            : "Could not submit KYC. Please try again.",
+            : body.error === "no_evidence"
+              ? `Enter your 11-digit ${idType === "nin" ? "NIN" : "BVN"} or upload a slip.`
+              : body.error === "invalid_id_number"
+                ? `That ${idType === "nin" ? "NIN" : "BVN"} is not 11 digits. Check the number and try again.`
+                : body.error === "invalid_document"
+                  ? "That document could not be accepted. Try another file."
+                  : body.message ?? "Could not submit KYC. Please try again.",
         );
         return;
       }
@@ -378,8 +510,9 @@ export function KycSection() {
                 role="alert"
                 className="rounded-xl border border-danger-bright/40 bg-danger/10 px-4 py-3 text-sm text-danger-bright"
               >
-                Your ID verification needs attention. Contact support with your reference so we can
-                finish it.
+                {state.kycRejectionReason
+                  ? `Your ID verification needs attention: ${state.kycRejectionReason}`
+                  : "Your ID verification needs attention. Submit it again, or contact support with your reference."}
               </p>
             )}
 
@@ -402,31 +535,45 @@ export function KycSection() {
               <div className="rounded-xl border border-gold/25 bg-gold/5 p-4 sm:p-5">
                 <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[.18em] text-gold">
                   <BadgeCheck className="h-4 w-4 shrink-0" aria-hidden />
-                  Verify ID
+                  {state.kycStatus === "pending" ? "Under review" : "Verify ID"}
                 </p>
                 <p className="mt-2 text-sm leading-relaxed text-ink">
                   {state.kycStatus === "pending"
-                    ? "Your ID is under review. Withdrawals unlock the moment it clears."
-                    : "Verify your ID to unlock withdrawals."}
+                    ? "Your ID is with our team. Withdrawals unlock the moment it clears."
+                    : state.kycStatus === "rejected"
+                      ? "Your last submission needs another look. You can resubmit below."
+                      : "Verify your ID to unlock withdrawals."}
                 </p>
+
+                {/* The ID that is on file — masked, never the raw number. */}
+                {state.kycSubmission?.idReference && (
+                  <p className="mt-2 flex items-center gap-1.5 text-xs text-ink-muted">
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-gold" aria-hidden />
+                    <span className="min-w-0 break-words">
+                      {state.kycSubmission.idReference}
+                      {state.kycSubmission.hasDocument ? " · slip attached" : ""}
+                    </span>
+                  </p>
+                )}
+
                 <button
+                  ref={verifyTriggerRef}
                   type="button"
-                  onClick={() => void submitId()}
-                  disabled={submitting || state.kycStatus === "pending"}
+                  onClick={openVerify}
+                  aria-haspopup="dialog"
+                  aria-expanded={verifyOpen}
                   className="mt-4 inline-flex min-h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gold px-4 text-sm font-semibold text-[#111111] transition-opacity hover:opacity-90 disabled:opacity-40"
                 >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Submitting…
-                    </>
-                  ) : state.kycStatus === "pending" ? (
-                    "Under review"
-                  ) : (
-                    "Verify ID"
-                  )}
+                  {state.kycStatus === "pending"
+                    ? "Add or update ID"
+                    : state.kycStatus === "rejected"
+                      ? "Try again"
+                      : "Verify ID"}
                 </button>
                 <p className="mt-2 text-center text-[11px] leading-relaxed text-ink-muted">
-                  Takes 1 minute — free &amp; secure
+                  {state.kycStatus === "pending"
+                    ? "Already submitted — you can add a slip"
+                    : "Takes 1 minute — free & secure"}
                 </p>
               </div>
             </div>
@@ -448,17 +595,49 @@ export function KycSection() {
           )}
         </div>
 
-        {error && !modalOpen && (
+        {error && !modalOpen && !verifyOpen && (
           <p role="alert" className="mt-4 rounded-xl border border-danger-bright/30 bg-danger/10 px-4 py-3 text-sm text-danger-bright">
             {error}
           </p>
         )}
-        {done && !modalOpen && (
+        {done && !modalOpen && !verifyOpen && (
           <p role="status" className="mt-4 rounded-xl border border-emerald-400/25 bg-emerald-500/5 px-4 py-3 text-sm text-emerald-400">
             {doneMessage}
           </p>
         )}
       </section>
+
+      {/* ================================================================ */}
+      {/* VERIFY ID MODAL — NIN/BVN number or slip upload                   */}
+      {/* ================================================================ */}
+      <VerifyIdModal
+        open={verifyOpen}
+        onClose={closeVerify}
+        returnFocusRef={verifyTriggerRef}
+        idType={idType}
+        onIdTypeChange={(next) => {
+          setIdType(next);
+          setError("");
+          setUploadError("");
+        }}
+        idNumber={idNumber}
+        onIdNumberChange={setIdNumber}
+        slip={slip}
+        uploadError={uploadError}
+        uploading={uploading}
+        onUploadFile={(file) => void uploadDocument(file)}
+        onRemoveDocument={removeDocument}
+        autoVerify={autoVerify}
+        submitting={submitting}
+        error={error}
+        done={done}
+        doneMessage={
+          state.kycStatus === "verified"
+            ? "Your ID is verified — withdrawals are unlocked."
+            : "Submitted. Our team reviews ID checks within one working day."
+        }
+        onSubmit={() => void submitId()}
+      />
 
       {/* ================================================================ */}
       {/* MANAGE TWO-FACTOR MODAL                                          */}

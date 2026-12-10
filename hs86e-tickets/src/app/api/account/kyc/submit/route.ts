@@ -3,69 +3,66 @@ import { z } from "zod";
 import { requireAccountSession, sessionUserId } from "@/lib/account-session";
 import { submitKyc, markKycVerified } from "@/lib/wallet/store";
 import { checkDojahId, dojahConfigured, isValidIdNumber, maskedReference, namesMatch } from "@/lib/wallet/dojah";
+import { buildEvidence } from "@/lib/wallet/kyc-evidence";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * Customer KYC submission.
+ *
+ * EVIDENCE RULE (the accidental-click fix)
+ *   A submission must carry at least one piece of evidence:
+ *     - a valid 11-digit NIN or BVN, and/or
+ *     - an uploaded slip already stored in the private kyc-documents bucket.
+ *   The old client posted { documentType: "other" } with nothing else, which
+ *   wrote an empty row and flipped the wallet to 'pending' on a single stray
+ *   click. 'other' is no longer an accepted type, and the DB function
+ *   (hs86e_submit_kyc) independently refuses a request with no evidence, so a
+ *   future caller cannot regress this.
+ *
+ * IDENTITY BINDING
+ *   The name used for the Dojah match comes from the session
+ *   (requireAccountSession → session.user.name), never from the request body.
+ *   The body used to carry `profileName`, which meant anyone who knew an
+ *   11-digit NIN and its registered name could auto-verify against somebody
+ *   else's identity. There is no client-supplied field for it any more.
+ *
+ * MASKED REFERENCES
+ *   The raw number is never persisted. Even when Dojah is disabled the masked
+ *   reference ("NIN-*******6789") is stored, so ops can see which ID was
+ *   offered instead of receiving an evidence-free row.
+ *
+ * Responses:
+ *   200 ok + kycStatus ('verified' | 'pending')
+ *   400 invalid input / no evidence / bad id number
+ *   401 not signed in
+ *   429 dojah_attempt_limit
+ *   502 provider unavailable (submission still recorded for review)
+ *   503 wallet not configured
+ */
 const schema = z.object({
-  documentType: z
+  documentType: z.enum(["nin", "bvn"]),
+  // Raw 11 digits, optional when a slip is attached. Kept separate from the
+  // stored reference so the provider path never sees a free-form string.
+  idNumber: z
     .string()
     .trim()
-    .min(1)
-    .max(64)
-    .refine(
-      (v) => ["nin", "bvn", "voter", "passport", "drivers_licence", "other"].includes(v),
-      "Unsupported document type",
-    ),
-  // For nin/bvn this must be exactly 11 digits. Kept separate from
-  // documentReference so the provider path never sees a free-form string.
-  idNumber: z.string().trim().max(32).optional().nullable(),
-  documentReference: z.string().trim().max(200).optional().nullable(),
+    .max(32)
+    .optional()
+    .nullable()
+    .transform((v) => (v ? v.replace(/\D/g, "") : "")),
+  // Object path returned by POST /api/account/kyc/upload. Shape-checked again
+  // in SQL against the caller's own user id.
+  documentPath: z.string().trim().max(200).optional().nullable(),
+  documentMime: z.string().trim().max(100).optional().nullable(),
+  documentBytes: z.number().int().positive().max(8 * 1024 * 1024).optional().nullable(),
   note: z.string().trim().max(2000).optional().nullable(),
-  // The customer's name for the Dojah match. Never trusted for the decision:
-  // it is only compared against the provider's entity, and a mismatch sends
-  // the user to manual review rather than blocking them.
-  profileName: z.string().trim().max(160).optional().nullable(),
 });
-
-type RouteResult = { ok: boolean; status: number; body: Record<string, unknown> };
 
 function json(status: number, body: Record<string, unknown>) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-/**
- * POST /api/account/kyc/submit
- *
- * Two modes:
- *
- *  A) Automated (KYC_ENABLED + Dojah keys present):
- *       { documentType: "nin"|"bvn", idNumber: "11 digits", profileName? }
- *     - validates the 11-digit format locally (no wasted API call)
- *     - enforces a per-user cap of 3 automated attempts per 24h (DB)
- *     - calls Dojah; on a usable identity:
- *         * name matches the profile -> hs86e_mark_kyc_verified(method='dojah',
- *           ref='NIN-*******6789') — the ONLY path to 'verified' in this flow,
- *         * name missing/mismatch -> record a manual 'pending' submission with
- *           a diagnostic reason so ops can review; the customer is not blocked.
- *     - provider error / no entity -> 'pending' manual intake with a reason.
- *
- *  B) Manual (KYC disabled or Dojah not configured): unchanged behaviour —
- *     records a submission and moves KYC to 'pending'. Never 'verified'.
- *
- * SECURITY NOTES
- *   - The user id comes from the session only.
- *   - The raw NIN/BVN is never written to the database; only a masked ref is.
- *   - markKycVerified requires the customer to have passed a provider check in
- *     this same request. There is no client-supplied "verified" flag.
- *
- * Responses:
- *   200 ok + kycStatus ('verified' | 'pending')
- *   400 invalid input / id number
- *   401 not signed in / invalid session
- *   429 dojah_attempt_limit
- *   502 provider unavailable (still recorded as pending review)
- *   503 wallet not configured / migration not applied
- */
 export async function POST(request: Request): Promise<Response> {
   const auth = await requireAccountSession();
   if (!auth.ok) return json(auth.status, { error: auth.error });
@@ -75,39 +72,84 @@ export async function POST(request: Request): Promise<Response> {
 
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return json(400, { error: "Choose a valid document type." });
+    return json(400, {
+      error: "unsupported_document_type",
+      message: "Choose NIN or BVN, then enter your number or upload a slip.",
+    });
   }
   const body = parsed.data;
+  const idType = body.documentType;
+  const idLabel = idType === "nin" ? "NIN" : "BVN";
 
-  const automated = dojahConfigured() && (body.documentType === "nin" || body.documentType === "bvn");
+  // ---- Evidence assembly -------------------------------------------------
+  const hasNumber = Boolean(body.idNumber);
+  if (hasNumber && !isValidIdNumber(idType, body.idNumber ?? "")) {
+    return json(400, {
+      error: "invalid_id_number",
+      message: `Enter your 11-digit ${idLabel}.`,
+    });
+  }
 
-  if (automated) {
-    const idType = body.documentType as "nin" | "bvn";
-    if (!body.idNumber || !isValidIdNumber(idType, body.idNumber)) {
-      return json(400, {
-        error: "Enter your 11-digit " + (idType === "nin" ? "NIN" : "BVN") + ".",
-      });
+  const documentPath = body.documentPath ?? null;
+  if (documentPath) {
+    // Cheap shape check here; the authoritative ownership check is in SQL.
+    if (!documentPath.startsWith(`${userId}/`)) {
+      return json(400, { error: "invalid_document_path", message: "That document could not be attached." });
     }
+  }
 
-    // Per-user attempt cap, checked before spending an API call.
+  if (!hasNumber && !documentPath) {
+    return json(400, {
+      error: "no_evidence",
+      message: `Enter your 11-digit ${idLabel} or upload a photo of your slip, then try again.`,
+    });
+  }
+
+  // The masked reference is stored either way — including when Dojah is off.
+  const evidence = hasNumber ? buildEvidence(idType, body.idNumber ?? "") : null;
+  const maskedRef = evidence?.idReference ?? null;
+
+  const documentFields = {
+    documentPath,
+    documentMime: body.documentMime ?? null,
+    documentBytes: body.documentBytes ?? null,
+  };
+
+  // ---- Path A: automated provider check --------------------------------
+  // Only attempted when a number was supplied AND the provider is configured.
+  const automated = dojahConfigured() && Boolean(evidence);
+
+  if (automated && evidence) {
     const allowed = await checkDojahAttemptCap(userId);
     if (!allowed.ok) {
-      return json(429, {
-        error: allowed.error ?? "dojah_attempt_limit",
-        message: "You have reached the limit of automated checks for today. Your submission has been sent for review instead.",
-        retryAfter: allowed.retryAfter ?? 3600,
+      // Over the cap: fall back to the manual queue rather than dead-ending
+      // the customer. The reason is recorded so ops know why it is there.
+      const fallback = await submitKycManual(userId, {
+        documentType: idType,
+        idType,
+        idReference: maskedRef,
+        ...documentFields,
+        note: `Automated check cap reached; manual review required.`,
+      });
+      if (!fallback.ok) return json(502, { error: "Could not submit KYC. Please try again." });
+      return json(200, {
+        ok: true,
+        kycStatus: "pending",
+        submissionId: fallback.submissionId ?? null,
+        reason: "dojah_attempt_limit",
+        message: "You have reached today's limit of automated checks, so your submission has been sent for review.",
       });
     }
 
-    // Validate before the provider call so bad input never costs a credit.
-    const result = await checkDojahId(idType, body.idNumber);
+    const result = await checkDojahId(idType, evidence.idDigits);
 
     if (!result.ok) {
-      // Provider failed or was misconfigured: fall back to manual intake so
-      // the customer is not blocked. Record the attempt for ops visibility.
       await recordDojahAttempt(userId, idType, "provider_error", null).catch(() => undefined);
       const fallback = await submitKycManual(userId, {
-        documentType: idType === "nin" ? "nin" : "bvn",
+        documentType: idType,
+        idType,
+        idReference: maskedRef,
+        ...documentFields,
         note: `Dojah ${result.error}; manual review required.`,
       });
       if (!fallback.ok) return json(502, { error: "Could not submit KYC. Please try again." });
@@ -123,56 +165,69 @@ export async function POST(request: Request): Promise<Response> {
       await recordDojahAttempt(userId, idType, "provider_error", null).catch(() => undefined);
       const fallback = await submitKycManual(userId, {
         documentType: idType,
+        idType,
+        idReference: maskedRef,
+        ...documentFields,
         note: "Dojah returned no usable identity entity; manual review required.",
       });
       if (!fallback.ok) return json(502, { error: "Could not submit KYC. Please try again." });
       return json(200, { ok: true, kycStatus: "pending", reason: "no_identity_entity" });
     }
 
-    // Name check: only an exact (normalised, case-insensitive) match verifies.
-    // Without the customer's profile name we cannot confirm, so the check goes
-    // to manual review rather than being assumed correct.
-    const profileName = body.profileName ?? null;
+    // Name match against the SESSION name — never a body field.
+    const profileName = auth.session.user.name;
     const entityName = result.entityName ?? "";
     const matched = Boolean(profileName && namesMatch(profileName, entityName));
     if (!matched) {
-      await recordDojahAttempt(userId, idType, "mismatch", maskedReference(idType, body.idNumber)).catch(
-        () => undefined,
-      );
+      await recordDojahAttempt(userId, idType, "mismatch", maskedRef).catch(() => undefined);
       const fallback = await submitKycManual(userId, {
         documentType: idType,
-        note: "Dojah identity did not match the profile name; manual review required.",
+        idType,
+        idReference: maskedRef,
+        ...documentFields,
+        note: "Dojah identity did not match the account name; manual review required.",
       });
       if (!fallback.ok) return json(502, { error: "Could not submit KYC. Please try again." });
       return json(200, {
         ok: true,
         kycStatus: "pending",
         reason: "name_mismatch",
-        message: "We could not match your ID to your profile. It has been sent for review.",
+        message: "We could not match that ID to your account name. It has been sent for review.",
       });
     }
 
-    // Verified: mark KYC through the ops-capable RPC, with a masked reference.
-    const marked = await markKycVerified(userId, "dojah", maskedReference(idType, body.idNumber));
+    const marked = await markKycVerified(userId, "dojah", maskedRef ?? "");
     if (!marked.ok) {
       await recordDojahAttempt(userId, idType, "provider_error", null).catch(() => undefined);
       return json(502, { error: "Could not record verification. Please try again." });
     }
-    await recordDojahAttempt(userId, idType, "verified", maskedReference(idType, body.idNumber)).catch(
-      () => undefined,
-    );
+    await recordDojahAttempt(userId, idType, "verified", maskedRef).catch(() => undefined);
     return json(200, { ok: true, kycStatus: "verified", kycMethod: "dojah" });
   }
 
-  // Manual intake path.
-  const result = await submitKyc(userId, {
-    documentType: body.documentType,
-    documentReference: body.documentReference ?? null,
+  // ---- Path B: manual intake (KYC_ENABLED off, or slip only) ------------
+  const result = await submitKycManual(userId, {
+    documentType: idType,
+    idType: evidence ? idType : null,
+    idReference: maskedRef,
+    ...documentFields,
     note: body.note ?? null,
   });
   if (!result.ok) {
     if (result.error === "wallet_not_configured") {
       return json(503, { error: "KYC setup is not available yet. Contact support." });
+    }
+    if (result.error === "no_evidence") {
+      return json(400, {
+        error: "no_evidence",
+        message: `Enter your 11-digit ${idLabel} or upload a photo of your slip.`,
+      });
+    }
+    if (result.error === "unmasked_reference" || result.error === "invalid_evidence") {
+      return json(400, { error: "invalid_id_number", message: `Enter your 11-digit ${idLabel}.` });
+    }
+    if (result.error === "invalid_document_path" || result.error === "invalid_document_mime" || result.error === "invalid_document_size") {
+      return json(400, { error: "invalid_document", message: "That document could not be accepted. Try another file." });
     }
     return json(400, { error: "Could not submit KYC. Please try again." });
   }
@@ -182,6 +237,8 @@ export async function POST(request: Request): Promise<Response> {
     kycStatus: result.kycStatus ?? "pending",
     submissionId: result.submissionId ?? null,
     alreadyVerified: result.alreadyVerified ?? false,
+    // Tells the UI whether a human will now look at this.
+    manualReview: true,
   });
 }
 
@@ -220,12 +277,42 @@ async function recordDojahAttempt(
 
 async function submitKycManual(
   userId: number,
-  input: { documentType: string; note?: string | null },
-): Promise<{ ok: boolean; submissionId?: string | null }> {
+  input: {
+    documentType: "nin" | "bvn";
+    idType: "nin" | "bvn" | null;
+    idReference: string | null;
+    documentPath: string | null;
+    documentMime: string | null;
+    documentBytes: number | null;
+    note?: string | null;
+  },
+): Promise<{
+  ok: boolean;
+  error?: string;
+  submissionId?: string | null;
+  kycStatus?: "unverified" | "pending" | "verified" | "rejected";
+  alreadyVerified?: boolean;
+}> {
   const result = await submitKyc(userId, {
+    // Always "nin" or "bvn" — the customer's choice in the modal. The old
+    // catch-all "other" (which carried no evidence) is gone.
     documentType: input.documentType,
-    documentReference: null,
+    documentReference: input.idReference,
+    idType: input.idType,
+    idReference: input.idReference,
+    documentPath: input.documentPath,
+    documentMime: input.documentMime,
+    documentBytes: input.documentBytes,
     note: input.note ?? null,
-  });
-  return { ok: result.ok, submissionId: result.submissionId ?? null };
+  }).catch((err: unknown) => ({
+    ok: false as const,
+    error: err instanceof Error ? err.message : "submit_failed",
+  }));
+  return {
+    ok: result.ok,
+    error: "error" in result ? result.error : undefined,
+    submissionId: "submissionId" in result ? result.submissionId ?? null : null,
+    kycStatus: "kycStatus" in result ? result.kycStatus : undefined,
+    alreadyVerified: "alreadyVerified" in result ? result.alreadyVerified : undefined,
+  };
 }

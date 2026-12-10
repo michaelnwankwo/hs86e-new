@@ -31,6 +31,24 @@ interface EventRow {
   created_at: string;
 }
 
+/** One open item from GET /api/admin/kyc/submissions. */
+interface KycRow {
+  submissionId: string;
+  userId: number;
+  documentType: string;
+  idType: "nin" | "bvn" | null;
+  /** Masked only — e.g. "NIN-*******6789". The raw number never reaches the client. */
+  idReference: string | null;
+  hasDocument: boolean;
+  /** 5-minute signed URL, null when no slip was attached. */
+  documentUrl: string | null;
+  documentMime: string | null;
+  documentBytes: number | null;
+  note: string | null;
+  submittedAt: string;
+  walletKycStatus: string;
+}
+
 function formatNaira(minor: number): string {
   return `\u20A6${Math.round(minor / 100).toLocaleString("en-NG")}`;
 }
@@ -38,9 +56,14 @@ function formatNaira(minor: number): string {
 export default function AdminWithdrawalsPage() {
   const [pin, setPin] = useState("");
   const [unlocked, setUnlocked] = useState(false);
-  const [tab, setTab] = useState<"withdrawals" | "events">("withdrawals");
+  const [tab, setTab] = useState<"withdrawals" | "events" | "kyc">("withdrawals");
   const [rows, setRows] = useState<WithdrawalRow[]>([]);
   const [events, setEvents] = useState<EventRow[]>([]);
+  // ---- KYC review queue ---------------------------------------------------
+  const [kyc, setKyc] = useState<KycRow[]>([]);
+  const [kycBusyId, setKycBusyId] = useState<string | null>(null);
+  /** Rejection reason per submission; required before a reject is allowed. */
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,9 +73,12 @@ export default function AdminWithdrawalsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [wRes, eRes] = await Promise.all([
+      const [wRes, eRes, kRes] = await Promise.all([
         fetch("/api/admin/wallet/withdrawals", { headers: { "x-admin-pin": adminPin } }),
         fetch("/api/admin/events", { headers: { "x-admin-pin": adminPin } }),
+        // The KYC queue is part of the same unlock, so ops see the whole
+        // picture without a second PIN entry.
+        fetch("/api/admin/kyc/submissions", { headers: { "x-admin-pin": adminPin } }),
       ]);
       const wData = (await wRes.json()) as { withdrawals?: WithdrawalRow[]; error?: string };
       if (!wRes.ok) {
@@ -61,8 +87,10 @@ export default function AdminWithdrawalsPage() {
         return;
       }
       const eData = (await eRes.json()) as { events?: EventRow[] };
+      const kData = (await kRes.json().catch(() => ({}))) as { submissions?: KycRow[] };
       setRows(wData.withdrawals ?? []);
       setEvents(eData.events ?? []);
+      setKyc(kData.submissions ?? []);
       setUnlocked(true);
     } catch {
       setError("Network error loading admin data");
@@ -98,6 +126,51 @@ export default function AdminWithdrawalsPage() {
       setError("Network error settling withdrawal");
     } finally {
       setBusyId(null);
+    }
+  }
+
+  /**
+   * Approve or reject one KYC submission.
+   *
+   * The server does the real work in one transaction (hs86e_kyc_decide):
+   * submission rows + wallets.kyc_status move together, and approving records
+   * method 'manual'. Rejecting requires a reason, which the customer then sees
+   * on their account page instead of a bare "needs attention".
+   */
+  async function handleDecideKyc(row: KycRow, action: "approve" | "reject") {
+    const reason = (reasons[row.submissionId] ?? "").trim();
+    if (action === "reject" && reason.length < 4) {
+      setError("Add a short reason before rejecting — the customer will see it.");
+      return;
+    }
+    setKycBusyId(row.submissionId);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/kyc/submissions/${encodeURIComponent(row.submissionId)}/settle`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-admin-pin": pin.trim() },
+          body: JSON.stringify({ action, reason: action === "reject" ? reason : undefined }),
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as { error?: string; kycStatus?: string; message?: string };
+      if (!res.ok) {
+        setError(data.message ?? data.error ?? "Action failed");
+        return;
+      }
+      setNotice(`Customer #${row.userId} marked ${data.kycStatus ?? action}.`);
+      setReasons((prev) => {
+        const next = { ...prev };
+        delete next[row.submissionId];
+        return next;
+      });
+      await loadAll(pin.trim());
+    } catch {
+      setError("Network error recording the KYC decision");
+    } finally {
+      setKycBusyId(null);
     }
   }
 
@@ -209,6 +282,13 @@ export default function AdminWithdrawalsPage() {
               >
                 Events ({events.length})
               </button>
+              <button
+                type="button"
+                onClick={() => setTab("kyc")}
+                className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition ${tab === "kyc" ? "bg-gold text-surface" : "text-ink-muted hover:text-ink"}`}
+              >
+                KYC ({kyc.length})
+              </button>
             </div>
             <button
               type="button"
@@ -251,6 +331,91 @@ export default function AdminWithdrawalsPage() {
                     )}
                   </div>
                 ))}
+              </div>
+            )
+          ) : tab === "kyc" ? (
+            kyc.length === 0 ? (
+              <p className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 text-sm text-ink-muted">
+                No KYC submissions waiting for review.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {kyc.map((row) => {
+                  const isPdf = row.documentMime === "application/pdf";
+                  const label = row.idType === "bvn" ? "BVN" : row.idType === "nin" ? "NIN" : "ID";
+                  return (
+                    <div key={row.submissionId} className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-4 sm:p-5">
+                      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="min-w-0 space-y-1.5 text-sm">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-ink">Customer #{row.userId}</span>
+                            <span className="rounded-full border border-gold/20 px-2 py-0.5 text-xs uppercase text-gold">
+                              {row.walletKycStatus}
+                            </span>
+                            <span className="rounded-full border border-gold/20 px-2 py-0.5 text-xs uppercase text-ink-muted">
+                              {label}
+                            </span>
+                          </div>
+
+                          {/* Masked reference only — the raw number is never sent to the client. */}
+                          <p className="break-words text-ink-muted">
+                            {row.idReference ?? "No number supplied — slip only"}
+                          </p>
+
+                          <p className="text-xs text-ink-muted">
+                            {row.submittedAt ? new Date(row.submittedAt).toLocaleString() : ""}
+                            {row.documentBytes ? ` · ${(row.documentBytes / 1024).toFixed(0)} KB` : ""}
+                          </p>
+
+                          {row.note && <p className="break-words text-xs text-ink-muted">{row.note}</p>}
+
+                          {/* Private bucket: this is a 5-minute signed URL, not a public link. */}
+                          {row.documentUrl ? (
+                            <a
+                              href={row.documentUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-gold/25 px-3 text-xs text-gold hover:border-gold/50 hover:bg-gold/5"
+                            >
+                              {isPdf ? "Open slip (PDF)" : "Open slip"} — link expires in 5 min
+                            </a>
+                          ) : (
+                            <p className="text-xs text-ink-muted">No document attached</p>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 flex-col gap-2 sm:w-64">
+                          <button
+                            type="button"
+                            disabled={kycBusyId === row.submissionId}
+                            onClick={() => void handleDecideKyc(row, "approve")}
+                            className="min-h-10 rounded-xl bg-gold px-4 text-xs font-semibold text-surface hover:opacity-90 disabled:opacity-50"
+                          >
+                            {kycBusyId === row.submissionId ? "Working..." : "Approve"}
+                          </button>
+                          <input
+                            type="text"
+                            value={reasons[row.submissionId] ?? ""}
+                            onChange={(event) =>
+                              setReasons((prev) => ({ ...prev, [row.submissionId]: event.target.value }))
+                            }
+                            placeholder="Reason (required to reject)"
+                            maxLength={500}
+                            className="min-h-10 w-full rounded-xl border border-gold/20 bg-surface/60 px-3 text-xs text-ink placeholder:text-ink-muted/60 focus:border-gold/50 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={kycBusyId === row.submissionId}
+                            onClick={() => void handleDecideKyc(row, "reject")}
+                            className="min-h-10 rounded-xl border border-red-500/30 px-4 text-xs text-red-400 hover:border-red-500/50 hover:text-red-300 disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )
           ) : events.length === 0 ? (

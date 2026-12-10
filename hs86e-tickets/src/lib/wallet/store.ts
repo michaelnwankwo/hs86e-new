@@ -132,6 +132,10 @@ export type KycStatus = "unverified" | "pending" | "verified" | "rejected";
 export interface KycState {
   kycStatus: KycStatus;
   kycVerifiedAt: string | null;
+  /** Set when ops rejected the customer; paired with kycRejectionReason. */
+  kycRejectedAt: string | null;
+  /** Human-readable cause of the rejection, shown to the customer. */
+  kycRejectionReason: string | null;
   phoneE164: string | null;
   phoneVerifiedAt: string | null;
   twoFaMethod: "totp" | "sms" | "email" | null;
@@ -144,6 +148,8 @@ export async function getKycState(userId: number): Promise<KycState | null> {
     ok: boolean;
     kycStatus: KycStatus;
     kycVerifiedAt: string | null;
+    kycRejectedAt: string | null;
+    kycRejectionReason: string | null;
     phoneE164: string | null;
     phoneVerifiedAt: string | null;
     twoFaMethod: KycState["twoFaMethod"];
@@ -151,6 +157,95 @@ export async function getKycState(userId: number): Promise<KycState | null> {
     hasTotpSecret: boolean;
   }>("hs86e_kyc_status", { p_user_id: userId });
   return row as unknown as KycState;
+}
+
+/** The customer's most recent submission, or null when they never submitted. */
+export interface KycLatestSubmission {
+  id: string;
+  documentType: string;
+  idType: "nin" | "bvn" | null;
+  /** Masked only — e.g. "NIN-*******6789". Never a raw 11-digit number. */
+  idReference: string | null;
+  hasDocument: boolean;
+  status: "submitted" | "in_review" | "approved" | "rejected";
+  submittedAt: string;
+  reviewedAt: string | null;
+}
+
+export async function getLatestKycSubmission(userId: number): Promise<KycLatestSubmission | null> {
+  const row = await rpc<{ ok: boolean; submission: KycLatestSubmission | null }>(
+    "hs86e_kyc_latest_submission",
+    { p_user_id: userId },
+  );
+  return row?.submission ?? null;
+}
+
+/** One open review item, as returned by hs86e_kyc_pending_queue. */
+export interface KycQueueRow {
+  submissionId: string;
+  userId: number;
+  documentType: string;
+  idType: "nin" | "bvn" | null;
+  idReference: string | null;
+  /** Private storage object path; the route turns this into a signed URL. */
+  documentPath: string | null;
+  documentMime: string | null;
+  documentBytes: number | null;
+  hasDocument: boolean;
+  note: string | null;
+  submissionStatus: string;
+  submittedAt: string;
+  walletKycStatus: KycStatus;
+  kycVerifiedAt: string | null;
+  kycMethod: string | null;
+}
+
+/** Admin read side: the open KYC review queue, oldest first. */
+export async function kycPendingQueue(
+  limit = 50,
+  offset = 0,
+): Promise<{ ok: boolean; rows: KycQueueRow[] }> {
+  const row = await rpc<{ ok: boolean; rows: KycQueueRow[] }>("hs86e_kyc_pending_queue", {
+    p_limit: limit,
+    p_offset: offset,
+  });
+  return { ok: row?.ok ?? false, rows: row?.rows ?? [] };
+}
+
+/**
+ * Admin write side: approve or reject one submission.
+ *
+ * Updates the submission row and the wallet in one transaction, so a decided
+ * review can never linger in the queue. Approving records method 'manual'
+ * (a valid hs86e_mark_kyc_verified method); rejecting requires a reason, which
+ * the customer then sees.
+ */
+export async function kycDecide(
+  submissionId: string,
+  action: "approve" | "reject",
+  reason: string | null,
+  reviewedBy: string,
+): Promise<{
+  ok: boolean;
+  error?: string;
+  kycStatus?: KycStatus;
+  kycMethod?: string;
+  submissionId?: string;
+  userId?: number;
+}> {
+  return rpc<{
+    ok: boolean;
+    error?: string;
+    kycStatus?: KycStatus;
+    kycMethod?: string;
+    submissionId?: string;
+    userId?: number;
+  }>("hs86e_kyc_decide", {
+    p_submission_id: submissionId,
+    p_action: action,
+    p_reason: reason,
+    p_reviewed_by: reviewedBy,
+  });
 }
 
 /** Actions the challenge table can carry. 'phone_verify' is new (SMS phone check). */
@@ -376,7 +471,19 @@ export async function markKycVerified(userId: number, method: string, ref: strin
  */
 export async function submitKyc(
   userId: number,
-  input: { documentType: string; documentReference?: string | null; note?: string | null },
+  input: {
+    documentType: string;
+    documentReference?: string | null;
+    note?: string | null;
+    /** 'nin' | 'bvn' when the customer supplied (or uploaded a slip of) an ID. */
+    idType?: "nin" | "bvn" | null;
+    /** MASKED reference only, e.g. "NIN-*******6789". Never the raw number. */
+    idReference?: string | null;
+    /** Private storage object path "<userId>/<uuid>.<ext>", if a slip exists. */
+    documentPath?: string | null;
+    documentMime?: string | null;
+    documentBytes?: number | null;
+  },
 ): Promise<{ ok: boolean; error?: string; submissionId?: string; kycStatus?: KycStatus; alreadyVerified?: boolean; appendedToExisting?: boolean }> {
   const row = await rpc<{
     ok: boolean;
@@ -392,6 +499,11 @@ export async function submitKyc(
       p_document_type: input.documentType,
       p_document_reference: input.documentReference ?? null,
       p_note: input.note ?? null,
+      p_id_type: input.idType ?? null,
+      p_id_reference: input.idReference ?? null,
+      p_document_path: input.documentPath ?? null,
+      p_document_mime: input.documentMime ?? null,
+      p_document_bytes: input.documentBytes ?? null,
     },
   );
   return {

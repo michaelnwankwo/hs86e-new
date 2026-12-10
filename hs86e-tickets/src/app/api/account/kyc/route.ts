@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAccountSession, sessionUserId } from "@/lib/account-session";
-import { getKycState } from "@/lib/wallet/store";
+import { getKycState, getLatestKycSubmission } from "@/lib/wallet/store";
 
 export const dynamic = "force-dynamic";
 
@@ -30,12 +30,31 @@ export async function GET() {
     return NextResponse.json({ error: "Wallet is not ready" }, { status: 409, headers: { "Cache-Control": "no-store" } });
   }
 
+  // The newest submission, so the card can show which ID is on file and
+  // whether a slip was attached — without ever exposing the raw number or a
+  // document URL. Failures here must not break the whole panel.
+  const latest = await getLatestKycSubmission(userId).catch(() => null);
+
   return NextResponse.json(
     {
       ok: true,
       kycStatus: kyc.kycStatus,
       kycVerifiedAt: kyc.kycVerifiedAt,
-      kycRejectedAt: null,
+      kycRejectedAt: kyc.kycRejectedAt ?? null,
+      // Shown verbatim to the customer when status is 'rejected'.
+      kycRejectionReason: kyc.kycRejectionReason ?? null,
+      kycSubmission: latest
+        ? {
+            id: latest.id,
+            idType: latest.idType,
+            // Masked form only, e.g. "NIN-*******6789".
+            idReference: latest.idReference,
+            hasDocument: latest.hasDocument,
+            status: latest.status,
+            submittedAt: latest.submittedAt,
+            reviewedAt: latest.reviewedAt,
+          }
+        : null,
       phoneE164: kyc.phoneE164,
       phoneVerifiedAt: kyc.phoneVerifiedAt,
       twoFaMethod: kyc.twoFaMethod,
