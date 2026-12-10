@@ -389,7 +389,7 @@ export function ScannerView({ events }: { events: EventProduct[] }) {
   }
 
   return (
-    <div className="mx-auto max-w-lg px-4 pb-8 pt-4">
+    <div className="mx-auto w-full max-w-lg">
       <ScanResultFlash verdict={flash} />
       <ScreenShieldAlert open={alertOpen} onDismiss={dismissAlert} />
       <div className="mb-4 flex items-center justify-end gap-3">

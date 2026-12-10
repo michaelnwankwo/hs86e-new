@@ -123,7 +123,7 @@ export function BuyTicketForm({ event }: { event: EventProduct }) {
   }
 
   return (
-    <form onSubmit={submit} className="gold-border space-y-4 rounded-2xl bg-surface-raised p-4">
+    <form onSubmit={submit} className="gold-border space-y-4 rounded-2xl bg-surface-raised p-4 sm:p-6">
       <LoadingOverlay isLoading={busy} />
       <div>
         <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-gold">Ticket tier</p>

@@ -59,18 +59,19 @@ export function AccountDashboard() {
   const { user } = account.session;
 
   return (
-    <section className="mx-auto w-full max-w-2xl space-y-6 px-4 py-8 sm:px-6">
-      <header className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 backdrop-blur-md"><p className="text-xs font-semibold uppercase tracking-[.18em] text-gold">Account</p><h1 className="mt-1 font-display text-3xl text-ink">Welcome, {user.name}</h1><p className="mt-1 text-sm text-ink-muted">{user.email}</p></header>
+    <section className="mx-auto w-full max-w-3xl space-y-4 sm:space-y-6">
+      <header className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-4 backdrop-blur-md sm:p-6"><p className="text-xs font-semibold uppercase tracking-[.18em] text-gold">Account</p><h1 className="mt-1 font-display text-3xl text-ink">Welcome, {user.name}</h1><p className="mt-1 text-sm text-ink-muted">{user.email}</p></header>
       <WalletPanel />
       <KycSection />
       <AccountTicketStack />
-      {/* Ultra-clean side-by-side row: the only two account actions, left-aligned */}
-      <div className="flex flex-wrap items-center gap-x-8 gap-y-2">
+      {/* Ultra-clean side-by-side row: the only two account actions, left-aligned.
+          Wraps to one action per line below 640px so neither link ever clips. */}
+      <div className="flex flex-col items-start gap-x-8 gap-y-1 sm:flex-row sm:items-center">
         <PasswordResetSection />
         <AccountInstallRow />
       </div>
       {logoutWarning && <p role="alert" className="text-sm text-danger-bright">{logoutWarning}</p>}
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <button type="button" onClick={() => void signOut()} className="min-h-11 w-full rounded-xl border border-gold/20 px-4 text-sm text-ink-muted transition-colors hover:border-gold/40 hover:text-ink sm:w-auto">Sign out</button>
         <button
           type="button"

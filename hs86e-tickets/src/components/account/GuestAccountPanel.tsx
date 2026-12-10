@@ -9,7 +9,7 @@ import { CalendarDays, LogIn, Ticket, UserPlus } from "lucide-react";
  */
 export function GuestAccountPanel({ notice }: { notice?: string }) {
   return (
-    <main className="flex min-h-[72dvh] w-full items-center justify-center px-4 py-10">
+    <main className="flex min-h-[68dvh] w-full items-center justify-center py-6">
       <div className="w-full max-w-md rounded-2xl border border-gold/25 bg-[#111111]/80 p-6 text-center shadow-2xl shadow-black/40 backdrop-blur-md sm:p-8">
         <span
           aria-hidden

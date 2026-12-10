@@ -245,7 +245,7 @@ export function CreateEventScreen() {
   // Success screen
   if (result) {
     return (
-      <section className="mx-auto w-full max-w-2xl px-4 py-10">
+      <section className="mx-auto w-full max-w-2xl">
         <div className={`${walletCardCls} text-center`}>
           <PartyPopper className="mx-auto h-12 w-12 text-gold" aria-hidden />
           <h1 className="mt-3 font-display text-3xl text-ink">Submitted for review</h1>
@@ -254,7 +254,7 @@ export function CreateEventScreen() {
             Reference <span className="font-mono text-gold">{result.ref}</span>.
           </p>
           <p className="mt-3 text-sm text-ink-muted">Our team reviews every event before it goes live. Expect a decision before your event date â€” you will be notified by email once it is approved and listed.</p>
-          <div className="mt-6 grid gap-3 sm:grid-cols-3">
+          <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Link href="/events" className="min-h-12 rounded-xl border border-gold/30 px-3 py-3 text-sm font-semibold text-gold transition-colors hover:bg-gold/10">Browse events</Link>
             <Link href="/wallet" className="min-h-12 rounded-xl border border-gold/30 px-3 py-3 text-sm font-semibold text-gold transition-colors hover:bg-gold/10">View wallet</Link>
             <button type="button" onClick={() => { setResult(null); setStep(1); setTitle(""); setDescription(""); setVenueName(""); setVenueAddress(""); setCity(""); setStartAt(""); setEndAt(""); setTiers([newTier()]); }} className="min-h-12 rounded-xl bg-gold px-3 py-3 text-sm font-semibold text-[#111111]">Create another</button>
@@ -266,7 +266,7 @@ export function CreateEventScreen() {
   }
 
   return (
-    <section className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8">
+    <section className="mx-auto w-full max-w-3xl space-y-4 sm:space-y-6">
       <header className={walletCardCls}>
         <p className="text-xs font-semibold uppercase tracking-[.22em] text-gold">Create an event</p>
         <h1 className="mt-1 font-display text-3xl text-ink sm:text-4xl">Bring the night to life.</h1>
@@ -401,7 +401,7 @@ export function CreateEventScreen() {
               <p className={labelCls}><Ticket className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden />Ticket tiers *</p>
               <p className="-mt-2 text-xs text-ink-muted">Leave price empty or 0 for a free tier. Leave quantity empty for unlimited. Total capacity{totalCapacity > 0 ? `: ${totalCapacity.toLocaleString()}` : ": unlimited"}.</p>
               {tiers.map((tier) => (
-                <div key={tier.id} className="grid grid-cols-[1fr_5.5rem_5.5rem_2.5rem] items-end gap-2 sm:grid-cols-[1fr_7rem_7rem_2.5rem]">
+                <div key={tier.id} className="grid grid-cols-[1fr_4.75rem_4rem_2.5rem] items-end gap-2 sm:grid-cols-[1fr_7rem_7rem_2.5rem]">
                   <div>
                     <label className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted" htmlFor={`tier-name-${tier.id}`}>Tier</label>
                     <input id={`tier-name-${tier.id}`} type="text" value={tier.name} onChange={(e) => setTier(tier.id, { name: e.target.value })} placeholder="Early Bird" className={inputCls} maxLength={60} />
@@ -466,7 +466,7 @@ export function CreateEventScreen() {
             </div>
           )}
 
-          <div className="mt-6 flex items-center justify-between gap-3 border-t border-gold/10 pt-4">
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-gold/10 pt-4">
             {step > 1 ? (
               <button type="button" onClick={() => setStep((s) => Math.max(1, s - 1))} className="flex min-h-12 items-center gap-2 rounded-xl border border-gold/25 px-4 text-sm font-semibold text-gold transition-colors hover:bg-gold/10">
                 <ArrowLeft className="h-4 w-4" aria-hidden /> Back

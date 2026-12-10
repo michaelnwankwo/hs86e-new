@@ -151,10 +151,35 @@ button {
   }
 }
 
-/* Full-bleed #000000 stage for the /games teaser inside the max-w-3xl main */
+/*
+ * Full-bleed #000000 stage for /games.
+ *
+ * The shell (<AuthAwareShell>) owns the page gutter: px-4 sm:px-6 lg:px-8.
+ * Because this box is already inset by that gutter, a plain
+ * `margin-left: calc(50% - 50vw)` overshoots by the gutter (leaving a white
+ * sliver on the right and pushing the cards off-centre). The negative margins
+ * below cancel the SAME gutter at every breakpoint, so the stage reaches both
+ * screen edges while its inner px-* keeps the cards aligned with every other
+ * route. `overflow-x: clip` on html/body guarantees no horizontal scrollbar.
+ */
 .games-fullbleed {
   width: 100vw;
-  margin-left: calc(50% - 50vw);
+  margin-left: -1rem;
+  margin-right: -1rem;
+}
+
+@media (min-width: 640px) {
+  .games-fullbleed {
+    margin-left: -1.5rem;
+    margin-right: -1.5rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .games-fullbleed {
+    margin-left: -2rem;
+    margin-right: -2rem;
+  }
 }
 
 .shimmer {

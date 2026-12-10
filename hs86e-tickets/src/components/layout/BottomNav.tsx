@@ -37,13 +37,15 @@ function isActive(pathname: string, href: string): boolean {
 export function BottomNav() {
   const pathname = usePathname();
   if (pathname?.startsWith("/admin")) return null;
+  // Floating dock clearance lives on <AppFooter> (the shell's last element),
+  // so the dock is rendered without any extra bottom offset of its own.
   return (
     <nav
       aria-label="Primary"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-40"
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-30"
       style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
     >
-      <div className="mx-auto max-w-md px-4">
+      <div className="mx-auto w-full max-w-md px-4">
         <ul
           className={cn(
             "pointer-events-auto relative grid grid-cols-5 items-end",

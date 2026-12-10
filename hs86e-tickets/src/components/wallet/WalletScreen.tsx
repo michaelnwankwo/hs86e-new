@@ -44,12 +44,12 @@ function WalletScreenInner() {
   const enabled = balance?.walletEnabled === true;
 
   return (
-    <section className="mx-auto w-full max-w-4xl space-y-6 px-4 py-8 sm:px-6">
+    <section className="mx-auto w-full max-w-3xl space-y-4 sm:space-y-6">
       <DepositReturnBanner onConfirmed={refresh} />
 
       <header className="overflow-hidden rounded-3xl border border-gold/25 bg-[#111111]/85 shadow-xl shadow-black/30 backdrop-blur-md">
         <div aria-hidden className="pointer-events-none h-24 bg-gradient-to-br from-[#F5D68D]/25 via-[#D4AF37]/15 to-transparent" />
-        <div className="-mt-12 px-5 pb-6 sm:px-8">
+        <div className="-mt-12 px-4 pb-6 sm:px-8 sm:pb-8">
           <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[.22em] text-gold"><Wallet className="h-4 w-4" aria-hidden /> HS86E Wallet</p>
           {loading ? (
             <div className="mt-4 flex items-center gap-3 text-ink-muted"><Loader2 className="h-6 w-6 animate-spin text-gold" aria-hidden /><span className="text-sm">Loading your wallet…</span></div>

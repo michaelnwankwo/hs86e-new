@@ -37,7 +37,7 @@ export function RouteSkeleton({ variant = "root" }: { variant?: "root" | "list" 
 
   if (variant === "checkout") {
     return (
-      <main role="status" aria-busy="true" aria-label="Loading checkout" className="mx-auto w-full max-w-lg space-y-5 px-4 py-8 sm:px-6">
+      <main role="status" aria-busy="true" aria-label="Loading checkout" className="mx-auto w-full max-w-lg space-y-5">
         <div className="shimmer h-5 w-32 rounded" />
         <div className="shimmer h-4 w-56 rounded" />
         <div className="rounded-2xl bg-surface-raised/80 p-5">
@@ -60,7 +60,7 @@ export function RouteSkeleton({ variant = "root" }: { variant?: "root" | "list" 
 
   if (variant === "tickets") {
     return (
-      <main role="status" aria-busy="true" aria-label="Loading your tickets" className="mx-auto w-full max-w-2xl space-y-4 px-4 py-8 sm:px-6">
+      <main role="status" aria-busy="true" aria-label="Loading your tickets" className="mx-auto w-full max-w-2xl space-y-4">
         <Line className="h-5 w-40" />
         <Line className="h-4 w-64" />
         {[0, 1, 2].map((i) => (
@@ -80,7 +80,7 @@ export function RouteSkeleton({ variant = "root" }: { variant?: "root" | "list" 
   // "list" (events) — card placeholders
   if (variant === "list") {
     return (
-      <main role="status" aria-busy="true" aria-label="Loading events" className="mx-auto w-full max-w-3xl space-y-5 px-4 py-8">
+      <main role="status" aria-busy="true" aria-label="Loading events" className="mx-auto w-full max-w-3xl space-y-5">
         <Line className="h-6 w-44" />
         <Line className="h-4 w-72" />
         <Card />
@@ -91,7 +91,7 @@ export function RouteSkeleton({ variant = "root" }: { variant?: "root" | "list" 
 
   // "root" — hero placeholder + cards (covers /wallet, /create, /dashboard, /games transitions)
   return (
-    <main role="status" aria-busy="true" aria-label="Loading page" className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8">
+    <main role="status" aria-busy="true" aria-label="Loading page" className="mx-auto w-full max-w-3xl space-y-6">
       <div className="rounded-3xl bg-surface-raised/80 p-6">
         <div className="flex items-center gap-3">
           {/* eslint-disable-next-line @next/next/no-img-element */}

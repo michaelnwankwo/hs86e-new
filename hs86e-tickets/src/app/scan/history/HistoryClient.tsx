@@ -52,7 +52,7 @@ export function HistoryClient() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-6">
+    <div className="mx-auto w-full max-w-2xl">
       <div className="mb-5">
         <h1 className="font-display text-3xl text-ink">THIS DEVICE</h1>
         <p className="mt-1 text-sm text-ink-muted">Local queue history and sync status</p>

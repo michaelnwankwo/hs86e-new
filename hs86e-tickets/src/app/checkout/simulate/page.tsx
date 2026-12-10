@@ -41,7 +41,7 @@ function SimulateInner() {
   }, [params, router]);
 
   return (
-    <div className="px-4 py-16 text-center">
+    <div className="mx-auto w-full max-w-2xl py-10 text-center">
       {error ? (
         <div className="mx-auto max-w-md">
           <StatusBanner tone="danger">{error}</StatusBanner>

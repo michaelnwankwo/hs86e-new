@@ -43,7 +43,7 @@ export function StaffPinGate({
   }
 
   return (
-    <div className="mx-auto max-w-sm px-4 py-8">
+    <div className="mx-auto w-full max-w-sm py-4">
       <div className="flex flex-col items-center">
         <h1 className="font-display text-3xl text-ink">Door staff</h1>
         <p className="mt-2 text-center text-sm text-ink-muted">

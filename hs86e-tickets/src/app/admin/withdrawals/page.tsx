@@ -128,8 +128,8 @@ export default function AdminWithdrawalsPage() {
   const keypadDigits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
   return (
-    <section className="mx-auto w-full max-w-4xl space-y-6 px-4 py-8 sm:px-6">
-      <header className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 backdrop-blur-md">
+    <section className="mx-auto w-full max-w-3xl space-y-4 sm:space-y-6">
+      <header className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-4 backdrop-blur-md sm:p-6">
         <p className="text-xs font-semibold uppercase tracking-[.18em] text-gold">Admin</p>
         <h1 className="mt-1 font-display text-2xl text-ink">Approvals Console</h1>
         <p className="mt-1 text-sm text-ink-muted">
@@ -138,7 +138,7 @@ export default function AdminWithdrawalsPage() {
       </header>
 
       {!unlocked ? (
-        <form onSubmit={(e) => void handleUnlock(e)} className="mx-auto max-w-sm rounded-2xl border border-gold/20 bg-surface-raised/70 p-5 space-y-4">
+        <form onSubmit={(e) => void handleUnlock(e)} className="mx-auto w-full max-w-sm space-y-4 rounded-2xl border border-gold/20 bg-surface-raised/70 p-4 sm:p-6">
           <label className="block text-sm text-ink-muted">
             Admin PIN
             <input
@@ -149,7 +149,7 @@ export default function AdminWithdrawalsPage() {
               className="mt-2 w-full rounded-xl border border-gold/20 bg-surface px-3 py-2.5 text-center text-lg tracking-[0.35em] text-ink focus:border-gold/50 focus:outline-none"
             />
           </label>
-          <div className="mx-auto grid w-fit grid-cols-3 gap-3.5">
+          <div className="mx-auto grid w-fit grid-cols-3 gap-3">
             {keypadDigits.map((digit) => (
               <button
                 key={digit}
@@ -229,18 +229,18 @@ export default function AdminWithdrawalsPage() {
             ) : (
               <div className="space-y-3">
                 {rows.map((row) => (
-                  <div key={row.id} className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div key={row.id} className="flex flex-col gap-3 rounded-2xl border border-gold/20 bg-surface-raised/70 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
                     <div className="space-y-1 text-sm">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-ink">{formatNaira(row.net_minor)}</span>
                         <span className="text-xs text-ink-muted">(fee {formatNaira(row.fee_minor)})</span>
                         <span className="rounded-full border border-gold/20 px-2 py-0.5 text-xs uppercase text-gold">{row.status}</span>
                       </div>
-                      <p className="text-ink-muted">{row.account_name} - {row.bank_name} ({row.account_number})</p>
+                      <p className="break-words text-ink-muted">{row.account_name} - {row.bank_name} ({row.account_number})</p>
                       <p className="text-xs text-ink-muted">{row.public_id}</p>
                     </div>
                     {row.status === "reserved" && (
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-wrap gap-2 sm:justify-end">
                         <button type="button" disabled={busyId === row.public_id} onClick={() => void handleSettleWithdrawal(row.public_id, "approve")} className="min-h-10 rounded-xl bg-gold px-4 text-xs font-semibold text-surface hover:opacity-90 disabled:opacity-50">
                           {busyId === row.public_id ? "Working..." : "Approve & Pay"}
                         </button>
@@ -258,7 +258,7 @@ export default function AdminWithdrawalsPage() {
           ) : (
             <div className="space-y-3">
               {events.map((ev) => (
-                <div key={ev.id} className="rounded-2xl border border-gold/20 bg-surface-raised/70 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div key={ev.id} className="flex flex-col gap-3 rounded-2xl border border-gold/20 bg-surface-raised/70 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
                   <div className="space-y-1 text-sm">
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-ink">{ev.title}</span>
@@ -268,7 +268,7 @@ export default function AdminWithdrawalsPage() {
                     <p className="text-xs text-ink-muted">{new Date(ev.starts_at).toLocaleString()}</p>
                   </div>
                   {true && (
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-2 sm:justify-end">
                       <button type="button" disabled={busyId === ev.id} onClick={() => void handleSettleEvent(ev.id, "approve")} className="min-h-10 rounded-xl bg-gold px-4 text-xs font-semibold text-surface hover:opacity-90 disabled:opacity-50">
                         {busyId === ev.id ? "Working..." : "Approve"}
                       </button>

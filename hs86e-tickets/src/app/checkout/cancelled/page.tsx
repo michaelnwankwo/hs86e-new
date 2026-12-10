@@ -3,7 +3,7 @@ import { StatusBanner } from "@/components/ui/StatusBanner";
 
 export default function CheckoutCancelledPage() {
   return (
-    <div className="px-4 py-10 text-center">
+    <div className="mx-auto w-full max-w-2xl py-4 text-center">
       <h1 className="font-display text-3xl text-ink">Payment cancelled</h1>
       <div className="mx-auto mt-4 max-w-md">
         <StatusBanner tone="warn">

@@ -19,7 +19,7 @@ export function EventList({ initial }: { initial: CatalogResult }) {
           No published ticket products were returned from WordPress.
         </p>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-4 sm:space-y-5">
           {catalog.events.map((event) => (
             <EventCard key={event.id} event={event} />
           ))}

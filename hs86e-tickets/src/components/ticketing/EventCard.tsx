@@ -27,7 +27,7 @@ export function EventCard({ event }: { event: EventProduct }) {
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-transparent to-transparent" />
       </div>
 
-      <div className="bg-[#161B22] px-4 py-4">
+      <div className="bg-[#161B22] px-4 py-4 sm:px-5 sm:py-5">
         <h3 className="font-display text-[1.3rem] font-semibold leading-tight tracking-tight text-[#F8FAFC]">
           {event.name}
         </h3>

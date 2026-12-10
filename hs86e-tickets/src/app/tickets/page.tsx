@@ -25,8 +25,8 @@ export default async function TicketsPage({
   const ticket = q.ticketId || q.ticket;
 
   return (
-    <div className="px-4 py-6">
-      <div className="mb-6">
+    <div className="mx-auto w-full max-w-3xl">
+      <div className="mb-5 sm:mb-6">
         <h1 className="font-display text-3xl text-[#F8FAFC]">Ticket wallet</h1>
         <p className="mt-2 text-sm text-[#D4AF37]/80">
           Look up with a Ticket ID or an Order ID and its checkout key. Share or transfer

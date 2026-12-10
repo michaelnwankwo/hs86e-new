@@ -15,7 +15,7 @@ export default function Error({ error, reset }: { error: Error & { digest?: stri
   }, [error]);
 
   return (
-    <div className="px-4 py-16">
+    <div className="mx-auto w-full max-w-2xl py-12">
       <div className="relative overflow-hidden rounded-3xl border border-gold/20 bg-surface-raised px-6 py-10 text-center shadow-gold">
         <div className="pointer-events-none absolute inset-0 bg-hero-radial" />
         <div className="relative flex flex-col items-center">

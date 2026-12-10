@@ -27,7 +27,7 @@ export default async function CheckoutSuccessPage({
     return <PaymentCancelledPanel />;
   }
   return (
-    <div className="px-4 py-6">
+    <div className="mx-auto w-full max-w-2xl">
       <CheckoutSuccessGate
         order={q.order ?? ""}
         orderKey={q.key}
