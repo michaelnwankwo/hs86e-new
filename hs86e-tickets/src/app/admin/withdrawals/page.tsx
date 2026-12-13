@@ -115,9 +115,11 @@ export default function AdminWithdrawalsPage() {
         headers: { "Content-Type": "application/json", "x-admin-pin": pin.trim() },
         body: JSON.stringify({ action }),
       });
-      const data = (await res.json()) as { outcome?: string; error?: string };
+      // A non-JSON error page must not turn into "Network error": keep the HTTP
+      // status and show whatever the API put in `error` (provider reason included).
+      const data = (await res.json().catch(() => ({}))) as { outcome?: string; error?: string; stage?: string };
       if (!res.ok) {
-        setError(data.error || "Action failed");
+        setError(data.error || `Action failed (HTTP ${res.status})`);
         return;
       }
       setNotice(`${ref} marked ${data.outcome ?? action}.`);

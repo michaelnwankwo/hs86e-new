@@ -161,7 +161,9 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
   const [accountName, setAccountName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [doneRef, setDoneRef] = useState("");
+  // Set only from a confirmed server reply (or a timed-out confirm). Drives the
+  // receipt screen, so the modal never sits on "Confirming…" without a result.
+  const [receipt, setReceipt] = useState<{ ref: string; amountMinor: number; status: string } | null>(null);
   // 2FA step state
   const [step, setStep] = useState<"details" | "code">("details");
   const [challengeId, setChallengeId] = useState("");
@@ -219,7 +221,6 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
         setSwitcherOpen(false);
         setStep("code");
         setResendCooldown(60);
-        setBusy(false);
         return;
       }
       if (res.status === 403 && (b.error === "kyc_required" || b.error === "kyc_rejected")) {
@@ -245,9 +246,9 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
                   : "Could not request withdrawal. Try again.",
         );
       }
-      setBusy(false);
     } catch {
       setError("Network error. Please try again.");
+    } finally {
       setBusy(false);
     }
   }
@@ -256,17 +257,35 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
     if (!/^\d{6}$/.test(code) || busy) return;
     setBusy(true);
     setError("");
+    // The server reserves funds before it replies. If the reply is lost (slow
+    // function, dropped connection) the button used to wait forever; a timed
+    // request plus the finally block below always ends the "Confirming…" state.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25_000);
     try {
       const res = await fetch("/api/wallet/withdraw", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...body(), challengeId, code }),
+        signal: controller.signal,
       });
       const b = await res.json().catch(() => ({}));
-      if (res.ok && b.step === "reserved") {
-        setDoneRef(b.ref as string);
+      if (res.ok && (b.step === "reserved" || typeof b.ref === "string")) {
+        setReceipt({
+          ref: typeof b.ref === "string" && b.ref ? b.ref : "Submitted",
+          amountMinor,
+          status: typeof b.status === "string" ? b.status : "reserved",
+        });
         onSuccess();
-        setBusy(false);
+        return;
+      }
+      if (res.status === 502 || res.status === 504) {
+        // The platform stopped the function after it may have reserved funds.
+        // Refresh the history; never claim the code was simply wrong.
+        onSuccess();
+        setError(
+          "The server did not finish the request. It may already be in your history. Check your wallet history before you try again; the code can only be used once.",
+        );
         return;
       }
       const msg =
@@ -282,9 +301,19 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
                   ? "This request no longer matches the code. Start the withdrawal again."
                   : "Could not confirm the code. Try again.";
       setError(msg);
-      setBusy(false);
     } catch {
-      setError("Network error. Please try again.");
+      if (controller.signal.aborted) {
+        // The hold may already exist even though the reply never arrived.
+        // Refresh the history and tell the customer not to re-enter blindly.
+        onSuccess();
+        setError(
+          "No reply from the server. The request may already be in your history. Check your wallet history before you try again; the code can only be used once.",
+        );
+      } else {
+        setError("Network error. Please try again.");
+      }
+    } finally {
+      clearTimeout(timeout);
       setBusy(false);
     }
   }
@@ -298,15 +327,28 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
   }
 
 
-  if (doneRef) {
+  if (receipt) {
     return (
       <ModalShell title="Withdrawal queued" onClose={onClose}>
         <div className="flex flex-col items-center py-4 text-center">
           <ShieldCheck className="h-12 w-12 text-gold" aria-hidden />
           <p className="mt-3 font-semibold text-ink">Your request is in the review queue.</p>
-          <p className="mt-2 text-sm text-ink-muted">
-            Reference <span className="font-mono text-gold">{doneRef}</span>. Funds are held now and will be paid
-            to your bank or returned within 1–3 business days.
+          <dl className="mt-4 w-full space-y-2 rounded-xl border border-gold/20 bg-[#0b0b0b] p-3 text-left text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-ink-muted">Reference</dt>
+              <dd className="break-all font-mono text-gold">{receipt.ref}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-ink-muted">Amount</dt>
+              <dd className="font-semibold text-ink">{formatMoney(receipt.amountMinor / 100, "NGN")}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-ink-muted">Status</dt>
+              <dd className="font-semibold uppercase tracking-wide text-gold">{receipt.status}</dd>
+            </div>
+          </dl>
+          <p className="mt-3 text-sm text-ink-muted">
+            Funds are held now and will be paid to your bank or returned within 1–3 business days.
           </p>
           <button type="button" onClick={onClose} className="mt-5 min-h-12 w-full rounded-xl bg-gold font-semibold text-[#111111]">
             Done

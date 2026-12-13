@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { settleWithdrawal, supabaseAdmin } from "@/lib/wallet/store";
-import { initiateFlutterwaveTransfer } from "@/services/payments/flutterwave";
+import { FlutterwaveTransferError, initiateFlutterwaveTransfer } from "@/services/payments/flutterwave";
 
 function verifyAdminPin(pin: string): boolean {
   const expected = process.env.ADMIN_WITHDRAWAL_PIN?.trim() ?? "";
@@ -40,7 +40,7 @@ export async function POST(
   }
   const { data: row, error: fetchErr } = await db
     .from("withdrawal_requests")
-    .select("public_id, net_minor, bank_code, account_number, status")
+    .select("public_id, net_minor, bank_code, bank_name, account_number, account_name, status")
     .eq("public_id", ref)
     .maybeSingle();
   if (fetchErr) {
@@ -53,24 +53,101 @@ export async function POST(
     return NextResponse.json({ error: `Withdrawal is already ${row.status}` }, { status: 409 });
   }
   if (action === "reject") {
-    const settled = await settleWithdrawal(ref, "reversed");
-    return NextResponse.json({ ok: true, outcome: "reversed", settled });
+    try {
+      const settled = await settleWithdrawal(ref, "reversed");
+      if (!settled.ok) {
+        return NextResponse.json(
+          { error: `Could not reverse ${ref}: ${settled.error ?? "settlement failed"}. The withdrawal is still ${row.status}.` },
+          { status: 500 },
+        );
+      }
+      return NextResponse.json({ ok: true, outcome: "reversed", settled });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "settlement RPC failed";
+      return NextResponse.json({ error: `Could not reverse ${ref}: ${msg}` }, { status: 502 });
+    }
+  }
+
+  // Validate before the payout call so a bad stored value comes back as a clear
+  // 400 that names the field, not a generic provider failure.
+  const bankCode = String(row.bank_code ?? "").trim();
+  const accountNumber = String(row.account_number ?? "").trim();
+  if (!/^\d{3,6}$/.test(bankCode)) {
+    return NextResponse.json(
+      {
+        error: `The saved bank code "${bankCode || "(empty)"}" is not a Flutterwave bank code. Flutterwave needs the numeric code, for example 058 for GTBank. Ask the customer for the code, then reject and re-request the withdrawal.`,
+      },
+      { status: 400 },
+    );
+  }
+  if (!/^\d{10}$/.test(accountNumber)) {
+    return NextResponse.json(
+      {
+        error: `The saved account number "${accountNumber || "(empty)"}" is not a 10-digit NUBAN. Ask the customer for a correct account number, then reject and re-request the withdrawal.`,
+      },
+      { status: 400 },
+    );
   }
   const amountNaira = Math.round(Number(row.net_minor) / 100);
   if (!Number.isFinite(amountNaira) || amountNaira <= 0) {
-    return NextResponse.json({ error: "Invalid net withdrawal amount" }, { status: 400 });
+    return NextResponse.json(
+      { error: `The saved net amount (${String(row.net_minor)} kobo) is not a valid payout amount. Fix the request before you pay.` },
+      { status: 400 },
+    );
   }
+
+  let transfer: Awaited<ReturnType<typeof initiateFlutterwaveTransfer>>;
   try {
-    const transfer = await initiateFlutterwaveTransfer({
-    accountBank: String(row.bank_code),
-    accountNumber: String(row.account_number),
-    amountNaira,
-    reference: String(row.public_id),
-  });
-  const settled = await settleWithdrawal(ref, "paid");
-  return NextResponse.json({ ok: true, outcome: "paid", transfer, settled });
+    transfer = await initiateFlutterwaveTransfer({
+      accountBank: bankCode,
+      accountNumber,
+      amountNaira,
+      reference: String(row.public_id),
+    });
   } catch (err) {
+    if (err instanceof FlutterwaveTransferError) {
+      return NextResponse.json(
+        {
+          error: `${err.message} The withdrawal is still reserved; no money left the wallet.`,
+          stage: "provider",
+          providerStatus: err.providerStatus,
+          providerMessage: err.providerMessage,
+          completeMessage: err.completeMessage,
+        },
+        { status: 502 },
+      );
+    }
     const msg = err instanceof Error ? err.message : "Transfer failed";
-    return NextResponse.json({ error: msg }, { status: 502 });
+    return NextResponse.json(
+      { error: `Could not reach Flutterwave: ${msg}. The withdrawal is still reserved; no money left the wallet.`, stage: "provider" },
+      { status: 502 },
+    );
+  }
+
+  // The money has left Flutterwave. A settle failure must not look retryable:
+  // a second click would send the payout again.
+  try {
+    const settled = await settleWithdrawal(ref, "paid");
+    if (!settled.ok) {
+      return NextResponse.json(
+        {
+          error: `Flutterwave accepted the transfer (id ${transfer.id}) but ${ref} was not marked paid: ${settled.error ?? "settlement failed"}. Do NOT retry the transfer; reconcile the request in the Flutterwave dashboard.`,
+          stage: "settle",
+          transfer,
+        },
+        { status: 500 },
+      );
+    }
+    return NextResponse.json({ ok: true, outcome: "paid", transfer, settled });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "settlement RPC failed";
+    return NextResponse.json(
+      {
+        error: `Flutterwave accepted the transfer (id ${transfer.id}) but marking ${ref} paid failed: ${msg}. Do NOT retry the transfer; reconcile the request in the Flutterwave dashboard.`,
+        stage: "settle",
+        transfer,
+      },
+      { status: 500 },
+    );
   }
 }

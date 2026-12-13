@@ -164,6 +164,51 @@ export async function verifyFlutterwaveTransaction(id: string | number, timeoutM
   };
 }
 
+/**
+ * A transfer Flutterwave refused. The provider's own reason is kept so the
+ * admin screen can show it: axios's default "Request failed with status code
+ * 400" hides the only useful part of the reply.
+ */
+export class FlutterwaveTransferError extends Error {
+  readonly providerStatus: number | null;
+  readonly providerMessage: string | null;
+  readonly completeMessage: string | null;
+
+  constructor(
+    message: string,
+    detail: { providerStatus?: number | null; providerMessage?: string | null; completeMessage?: string | null } = {},
+  ) {
+    super(message);
+    this.name = "FlutterwaveTransferError";
+    this.providerStatus = detail.providerStatus ?? null;
+    this.providerMessage = detail.providerMessage ?? null;
+    this.completeMessage = detail.completeMessage ?? null;
+  }
+}
+
+type FlwTransferBody = {
+  status?: string;
+  message?: string;
+  data?: {
+    id?: number;
+    reference?: string;
+    status?: string;
+    amount?: number;
+    currency?: string;
+    complete_message?: string;
+  };
+};
+
+/** Pull the human-readable reason out of a Flutterwave error body. */
+function flwTransferReason(body: FlwTransferBody | undefined): { message: string | null; complete: string | null } {
+  const providerMessage = typeof body?.message === "string" && body.message.trim() ? body.message.trim() : null;
+  const complete =
+    typeof body?.data?.complete_message === "string" && body.data.complete_message.trim()
+      ? body.data.complete_message.trim()
+      : null;
+  return { message: providerMessage, complete };
+}
+
 export async function initiateFlutterwaveTransfer(input: {
   accountBank: string;
   accountNumber: string;
@@ -173,23 +218,44 @@ export async function initiateFlutterwaveTransfer(input: {
 }) {
   const secret = getEnv().FLW_SECRET_KEY;
   if (!secret) throw new Error("FLW_SECRET_KEY is not configured");
-  const { data } = await axios.post(
-    `${FLW_API}/transfers`,
-    {
-      account_bank: input.accountBank,
-      account_number: input.accountNumber,
-      amount: input.amountNaira,
-      currency: "NGN",
-      reference: input.reference,
-      narration: input.narration ?? `HS86E wallet withdrawal ${input.reference}`,
-    },
-    {
-      headers: { Authorization: `Bearer ${secret}` },
-      timeout: 20_000,
-    },
-  );
+  let data: FlwTransferBody;
+  try {
+    const response = await axios.post<FlwTransferBody>(
+      `${FLW_API}/transfers`,
+      {
+        account_bank: input.accountBank,
+        account_number: input.accountNumber,
+        amount: input.amountNaira,
+        currency: "NGN",
+        reference: input.reference,
+        narration: input.narration ?? `HS86E wallet withdrawal ${input.reference}`,
+      },
+      {
+        headers: { Authorization: `Bearer ${secret}` },
+        timeout: 20_000,
+      },
+    );
+    data = response.data;
+  } catch (err) {
+    if (axios.isAxiosError<FlwTransferBody>(err)) {
+      const status = err.response?.status ?? null;
+      const { message, complete } = flwTransferReason(err.response?.data);
+      const detail = [message, complete].filter(Boolean).join(" — ");
+      throw new FlutterwaveTransferError(
+        detail
+          ? `Flutterwave rejected the transfer: ${detail}`
+          : `Flutterwave rejected the transfer (HTTP ${status ?? "unknown"}). Check the bank code, account number and payout balance in the Flutterwave dashboard.`,
+        { providerStatus: status, providerMessage: message, completeMessage: complete },
+      );
+    }
+    throw err;
+  }
   if (data?.status !== "success") {
-    throw new Error(data?.message || "Flutterwave transfer failed");
+    const { message, complete } = flwTransferReason(data);
+    throw new FlutterwaveTransferError(
+      `Flutterwave transfer failed: ${[message, complete].filter(Boolean).join(" — ") || "no reason given"}`,
+      { providerStatus: 200, providerMessage: message, completeMessage: complete },
+    );
   }
   return data.data as {
     id: number;
