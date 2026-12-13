@@ -166,6 +166,12 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
   const [step, setStep] = useState<"details" | "code">("details");
   const [challengeId, setChallengeId] = useState("");
   const [channel, setChannel] = useState<string>("email");
+  const [available, setAvailable] = useState<{ email: boolean; sms: boolean; totp: boolean }>({
+    email: true,
+    sms: false,
+    totp: false,
+  });
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   const [code, setCode] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
 
@@ -190,19 +196,27 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
     accountName: accountName.trim(),
   });
 
-  async function requestChallenge() {
+  /**
+   * Ask for a fresh challenge. `nextChannel` switches the method ("try another
+   * method"); without it the server picks the saved method. Switching
+   * supersedes the previous challenge server-side.
+   */
+  async function requestChallenge(nextChannel?: "email" | "sms" | "totp") {
     setBusy(true);
     setError("");
     try {
       const res = await fetch("/api/wallet/withdraw", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body()),
+        body: JSON.stringify(nextChannel ? { ...body(), channel: nextChannel } : body()),
       });
       const b = await res.json().catch(() => ({}));
       if (res.ok && b.step === "2fa") {
         setChallengeId(b.challengeId as string);
         setChannel(b.channel ?? "email");
+        setAvailable(b.available ?? { email: true, sms: false, totp: false });
+        setCode("");
+        setSwitcherOpen(false);
         setStep("code");
         setResendCooldown(60);
         setBusy(false);
@@ -223,8 +237,12 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
           b.error === "insufficient_funds"
             ? "Not enough available balance."
             : b.error === "resend_cooldown"
-              ? "Please wait a minute before requesting a new code."
-              : "Could not request withdrawal. Try again.",
+              ? "Please wait a minute before requesting a new code on this method."
+              : b.error === "daily_send_limit" || b.error === "ip_send_limit"
+                ? "Too many codes requested today. Try again tomorrow or use another method."
+                : b.error === "totp_not_enrolled" || b.error === "totp_not_configured"
+                  ? "The authenticator app is not ready on this account. Choose email or phone."
+                  : "Could not request withdrawal. Try again.",
         );
       }
       setBusy(false);
@@ -258,7 +276,11 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
             ? "This code was issued for a different amount. Start again."
             : b.error === "challenge_expired" || b.error === "challenge_consumed"
               ? "That code has expired. Request a new one."
-              : "Could not confirm the code. Try again.";
+              : b.error === "totp_not_configured" || b.error === "totp_not_enrolled"
+                ? "The authenticator app is not ready. Choose email or phone."
+                : b.error === "wrong_challenge"
+                  ? "This request no longer matches the code. Start the withdrawal again."
+                  : "Could not confirm the code. Try again.";
       setError(msg);
       setBusy(false);
     } catch {
@@ -299,8 +321,9 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
       {step === "details" ? (
         <>
           <p className="text-sm text-ink-muted">
-            Manual review for every payout. You&apos;ll confirm with a one-time code sent to your email. Fee is ₦100
-            under ₦10,000, ₦200 above. Withdrawals are paid within 1–3 business days.
+            Manual review for every payout. You&apos;ll confirm with a one-time code from your saved 2FA method
+            (authenticator app, phone, or email). Fee is ₦100 under ₦10,000, ₦200 above. Withdrawals are paid within
+            1–3 business days.
           </p>
           <label className="mt-4 block text-xs font-semibold uppercase tracking-wider text-gold" htmlFor="withdraw-amount">
             Amount (₦)
@@ -356,8 +379,9 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
       ) : (
         <>
           <p className="text-sm text-ink-muted">
-            We sent a 6-digit code to your {channel === "sms" ? "phone" : "email"}. It expires in 5 minutes and can
-            be used once.
+            {channel === "totp"
+              ? "Open your authenticator app and enter the current 6-digit code. It expires in 5 minutes."
+              : `We sent a 6-digit code to your ${channel === "sms" ? "phone" : "email"}. It expires in 5 minutes and can be used once.`}
           </p>
           <label className="mt-4 block text-xs font-semibold uppercase tracking-wider text-gold" htmlFor="otp-code">
             6-digit code
@@ -381,6 +405,43 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
           >
             {busy ? "Confirming…" : "Confirm withdrawal"}
           </button>
+          {/* Secondary method control — compact, never competes with Confirm. */}
+          {!switcherOpen ? (
+            <button
+              type="button"
+              onClick={() => setSwitcherOpen(true)}
+              disabled={busy}
+              className="mt-3 text-xs font-semibold text-ink-muted underline underline-offset-2 transition-colors hover:text-gold disabled:opacity-40"
+            >
+              Try another method
+            </button>
+          ) : (
+            <div className="mt-3 rounded-xl border border-gold/20 bg-[#0b0b0b] p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-gold">Send the code to</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {([
+                  { value: "totp", label: "Authenticator app", enabled: available.totp },
+                  { value: "sms", label: "Phone (SMS)", enabled: available.sms },
+                  { value: "email", label: "Email", enabled: available.email },
+                ] as const)
+                  .filter((opt) => opt.enabled && opt.value !== channel)
+                  .map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void requestChallenge(opt.value)}
+                      className="min-h-9 rounded-full border border-gold/30 px-3 py-1.5 text-xs font-semibold text-gold transition-colors hover:bg-gold/10 disabled:opacity-40"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+              </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-ink-dim">
+                The current code stops working when you switch.
+              </p>
+            </div>
+          )}
           <div className="mt-3 flex items-center justify-between">
             <button
               type="button"
@@ -389,19 +450,22 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
                 setCode("");
                 setChallengeId("");
                 setError("");
+                setSwitcherOpen(false);
               }}
               className="text-xs text-ink-muted underline"
             >
               Back
             </button>
-            <button
-              type="button"
-              disabled={resendCooldown > 0 || busy}
-              onClick={() => void requestChallenge()}
-              className="text-xs font-semibold text-gold underline disabled:opacity-40"
-            >
-              {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend code"}
-            </button>
+            {channel !== "totp" && (
+              <button
+                type="button"
+                disabled={resendCooldown > 0 || busy}
+                onClick={() => void requestChallenge()}
+                className="text-xs font-semibold text-gold underline disabled:opacity-40"
+              >
+                {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend code"}
+              </button>
+            )}
           </div>
         </>
       )}

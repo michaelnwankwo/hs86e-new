@@ -101,6 +101,9 @@ export function KycSection() {
   const [phoneChallengeId, setPhoneChallengeId] = useState("");
   const [phoneCode, setPhoneCode] = useState("");
   const [phoneSent, setPhoneSent] = useState(false);
+  /** Proof of control shown when switching the saved method to the app. */
+  const [totpSwitchCode, setTotpSwitchCode] = useState("");
+  const [totpProofNeeded, setTotpProofNeeded] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -281,11 +284,15 @@ export function KycSection() {
   function openModal() {
     setError("");
     setDone(false);
+    setTotpProofNeeded(false);
+    setTotpSwitchCode("");
     setModalOpen(true);
   }
 
   function closeModal() {
     setModalOpen(false);
+    setTotpProofNeeded(false);
+    setTotpSwitchCode("");
   }
 
   async function confirm() {
@@ -319,30 +326,42 @@ export function KycSection() {
     }
   }
 
-  async function switchMethod(method: "totp" | "sms" | "email") {
+  async function switchMethod(method: "totp" | "sms" | "email", proofCode?: string) {
     setError("");
     setBusy(true);
     try {
       const res = await fetch("/api/account/2fa/method", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        // email needs no code; sms/totp require a verified challenge which the
-        // phone/TOTP flows have already confirmed server-side.
-        body: JSON.stringify({ method }),
+        // email needs no code. SMS needs a verified phone (checked server-side).
+        // The authenticator app needs the current app code as proof.
+        body: JSON.stringify(proofCode ? { method, code: proofCode } : { method }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (body.error === "totp_code_required") {
+          // Ask for the app code inline instead of failing with a dead end.
+          setTotpProofNeeded(true);
+          setError("Enter the current 6-digit code from your authenticator app.");
+          return;
+        }
         setError(
           body.error === "phone_challenge_required"
             ? "Verify your phone number before choosing SMS."
-            : body.error === "totp_challenge_required"
-              ? "Confirm your app code before choosing the authenticator app."
-              : body.error === "kyc_pending"
-                ? "Your ID is still under review."
-                : "Could not change the 2FA method. Try again.",
+            : body.error === "invalid_code"
+              ? "That code did not match. Try the current code from your app."
+              : body.error === "totp_not_enrolled"
+                ? "Set up the authenticator app first, then choose it."
+                : body.error === "totp_not_configured"
+                  ? "App-based 2FA is not available on this account yet."
+                  : body.error === "kyc_pending"
+                    ? "Your ID is still under review."
+                    : "Could not change the 2FA method. Try again.",
         );
         return;
       }
+      setTotpProofNeeded(false);
+      setTotpSwitchCode("");
       setDone(true);
       await load();
     } catch {
@@ -663,6 +682,9 @@ export function KycSection() {
           setError("");
         }}
         onSelectMethod={(value) => void switchMethod(value)}
+        totpSwitch={{ needed: totpProofNeeded, code: totpSwitchCode }}
+        onTotpSwitchCodeChange={setTotpSwitchCode}
+        onTotpSwitchConfirm={() => void switchMethod("totp", totpSwitchCode)}
         phone={{
           step: phoneStep,
           localDigits: phoneDigits,

@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { requireAccountSession, sessionUserId } from "@/lib/account-session";
 import { twoFaEnabled } from "@/lib/env";
 import { totpEnroll, totpEnable, getTotpState, WalletRpcError } from "@/lib/wallet/store";
 import { generateTotpSeed, totpUri, verifyTotp } from "@/lib/wallet/totp";
+import { decryptSecret, encryptSecret, keyFromEnv } from "@/lib/wallet/totp-cipher";
 
 export const dynamic = "force-dynamic";
 
@@ -18,19 +18,6 @@ export const dynamic = "force-dynamic";
  * The key is read straight from process.env (it is intentionally NOT part of
  * the zod schema, so a malformed value cannot break env parsing globally).
  */
-
-/**
- * Returns the 32-byte key, or null when it is not configured. Kept separate so
- * callers can tell "missing key" apart from "the RPC/database failed" and give
- * the customer an actionable message instead of one generic error.
- */
-function keyFromEnv(): Buffer | null {
-  const value = process.env.TOTP_ENCRYPTION_SECRET ?? "";
-  if (!value) return null;
-  const buf = Buffer.from(value, "base64");
-  if (buf.length !== 32) return null;
-  return buf;
-}
 
 function isConfigError(err: unknown): boolean {
   if (err instanceof WalletRpcError) {
@@ -72,22 +59,6 @@ function failToClient(
   }
   console.error("[hs86e] totp setup failed:", error instanceof Error ? error.message : error);
   return NextResponse.json({ error: fallback }, { status: 500 });
-}
-
-function encryptSecret(secret: string, key: Buffer): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const enc = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${iv.toString("base64")}.${tag.toString("base64")}.${enc.toString("base64")}`;
-}
-
-function decryptSecret(payload: string, key: Buffer): string {
-  const [ivB64, tagB64, dataB64] = payload.split(".");
-  if (!ivB64 || !tagB64 || !dataB64) throw new Error("malformed ciphertext");
-  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64, "base64"));
-  decipher.setAuthTag(Buffer.from(tagB64, "base64"));
-  return Buffer.concat([decipher.update(Buffer.from(dataB64, "base64")), decipher.final()]).toString("utf8");
 }
 
 /**

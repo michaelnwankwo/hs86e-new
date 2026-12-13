@@ -4,6 +4,7 @@
  */
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { getEnv, hasSupabase } from "@/lib/env";
+import { hashOtp } from "@/lib/wallet/otp";
 
 export type WalletRow = {
   id: string;
@@ -300,13 +301,51 @@ export async function storeTwoFaCode(challengeId: string, codeHash: string): Pro
   return rpc<{ ok: boolean; error?: string }>("hs86e_store_two_fa_code", { p_challenge_id: challengeId, p_code_hash: codeHash });
 }
 
+/**
+ * Verify an emailed/texted code.
+ *
+ * The browser's 6 digits are hashed here, in Node, and only the hex digest is
+ * sent to the database. The SQL compare therefore needs no pgcrypto — the old
+ * version called `digest()` with a `public`-only search_path and failed on
+ * Supabase, where pgcrypto lives in `extensions`.
+ */
 export async function verifyTwoFaCode(
   challengeId: string,
   code: string,
 ): Promise<{ ok: boolean; error?: string; action?: TwoFaAction; amountMinor?: number; channel?: string }> {
   return rpc<{ ok: boolean; error?: string; action?: TwoFaAction; amountMinor?: number; channel?: string }>(
     "hs86e_verify_two_fa_code",
-    { p_challenge_id: challengeId, p_code: code },
+    { p_challenge_id: challengeId, p_code_hash: hashOtp(code) },
+  );
+}
+
+/** Channel/purpose of a challenge, read server-side (the browser is not trusted). */
+export interface TwoFaChallengeInfo {
+  ok: boolean;
+  error?: string;
+  action?: TwoFaAction;
+  channel?: "sms" | "email" | "totp";
+  purpose?: string;
+  amountMinor?: number;
+  expiresAt?: string;
+  consumed?: boolean;
+}
+
+export async function twoFaChallengeInfo(challengeId: string): Promise<TwoFaChallengeInfo> {
+  return rpc<TwoFaChallengeInfo>("hs86e_two_fa_challenge_info", { p_challenge_id: challengeId });
+}
+
+/**
+ * Consume a TOTP challenge after the route verified the app code.
+ * Expiry, the attempt cap and single use are enforced in SQL.
+ */
+export async function consumeTotpChallenge(
+  challengeId: string,
+  matched: boolean,
+): Promise<{ ok: boolean; error?: string; action?: TwoFaAction; amountMinor?: number; channel?: string }> {
+  return rpc<{ ok: boolean; error?: string; action?: TwoFaAction; amountMinor?: number; channel?: string }>(
+    "hs86e_consume_two_fa_totp",
+    { p_challenge_id: challengeId, p_matched: matched },
   );
 }
 

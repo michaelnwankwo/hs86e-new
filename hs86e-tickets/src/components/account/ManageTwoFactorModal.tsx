@@ -50,6 +50,10 @@ type ManageTwoFactorModalProps = {
   onTotpConfirm: () => void;
   onTotpCancel: () => void;
   onSelectMethod: (method: "email" | "sms" | "totp") => void;
+  /** Proof of control asked for when switching the saved method to the app. */
+  totpSwitch: { needed: boolean; code: string };
+  onTotpSwitchCodeChange: (code: string) => void;
+  onTotpSwitchConfirm: () => void;
   /** Phone verification sub-flow. */
   phone: {
     step: "idle" | "sent" | "code";
@@ -89,6 +93,9 @@ export function ManageTwoFactorModal({
   onTotpConfirm,
   onTotpCancel,
   onSelectMethod,
+  totpSwitch,
+  onTotpSwitchCodeChange,
+  onTotpSwitchConfirm,
   phone,
   onPhoneChange,
   onPhoneCodeChange,
@@ -254,6 +261,38 @@ export function ManageTwoFactorModal({
               </p>
             )}
           </SectionCard>
+
+          {/* Proof for a method switch to the app — the seed already exists. */}
+          {totpSwitch.needed && !totpPending && (
+            <SectionCard>
+              <p className="text-xs font-semibold uppercase tracking-wider text-gold">
+                Confirm with your authenticator app
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">
+                Enter the current 6-digit code to make the app your active method.
+              </p>
+              <input
+                id="modal-totp-switch-code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                autoFocus
+                value={totpSwitch.code}
+                onChange={(e) => onTotpSwitchCodeChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="000000"
+                aria-label="Authenticator app code"
+                className="mt-3 min-h-11 w-full rounded-xl border border-gold/25 bg-[#111111] px-4 py-2.5 font-mono text-lg tracking-widest text-ink outline-none focus:border-gold/60"
+              />
+              <button
+                type="button"
+                onClick={onTotpSwitchConfirm}
+                disabled={busy || !/^\d{6}$/.test(totpSwitch.code)}
+                className="mt-2.5 min-h-11 w-full whitespace-nowrap rounded-xl bg-gold px-4 py-2.5 text-sm font-semibold text-[#111111] disabled:opacity-40"
+              >
+                {busy ? "Checking…" : "Use the app"}
+              </button>
+            </SectionCard>
+          )}
 
           {/* TOTP enrolment — only while a secret is pending */}
           {totpPending && totp && (

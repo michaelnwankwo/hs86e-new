@@ -6,16 +6,21 @@ import { rateLimit, clientIp } from "@/lib/rate-limit";
 import { MIN_WITHDRAWAL_MINOR, withdrawalFeeMinor } from "@/lib/wallet/money";
 import { mintWalletRef } from "@/lib/wallet/idempotency";
 import {
+  consumeTotpChallenge,
   createTwoFaChallenge,
   getKycState,
+  getTotpState,
   reserveWithdrawal,
   smsSendAllowed,
   recordSmsSend,
   storeTwoFaCode,
+  twoFaChallengeInfo,
   verifyTwoFaCode,
 } from "@/lib/wallet/store";
 import { generateOtp, hashOtp } from "@/lib/wallet/otp";
 import { sendTermiiSms } from "@/lib/wallet/termii";
+import { decryptSecret, keyFromEnv } from "@/lib/wallet/totp-cipher";
+import { verifyTotp } from "@/lib/wallet/totp";
 
 export const dynamic = "force-dynamic";
 
@@ -56,6 +61,8 @@ const BodySchema = z
     // Both are present together only on the second (verify + reserve) step.
     challengeId: z.string().uuid().optional(),
     code: z.string().regex(/^\d{6}$/, "Enter the 6-digit code").optional(),
+    /** Optional channel choice on step 1, and "try another method" later. */
+    channel: z.enum(["email", "sms", "totp"]).optional(),
   })
   .refine((v) => Boolean(v.challengeId) === Boolean(v.code), {
     message: "A challenge and its code are required together",
@@ -138,9 +145,9 @@ export async function POST(request: Request) {
   }
 
   const ip = clientIp(request);
-  // Honour the user's active method, falling back to email when the chosen
-  // channel is not usable (no verified phone for SMS, no secret for TOTP).
-  const channel = await resolveChannel(kyc);
+  // Honour an explicit choice, then the saved method, then email. A channel
+  // that is not usable (no phone for SMS, no seed for TOTP) is never chosen.
+  const channel = resolveChannel(kyc, body.channel);
   const created = await createTwoFaChallenge(userId, "withdraw_2fa", channel, body.amountMinor, ip);
   if (!created.ok) {
     const status = created.error === "resend_cooldown" ? 429 : 400;
@@ -165,7 +172,17 @@ export async function POST(request: Request) {
     challengeId: created.challengeId,
     channel,
     expiresAt: created.expiresAt,
+    available: availableChannels(kyc),
   });
+}
+
+/** Which channels this account can use right now. Drives the modal switcher. */
+function availableChannels(kyc: Awaited<ReturnType<typeof getKycState>>) {
+  return {
+    email: true,
+    sms: Boolean(kyc?.phoneE164),
+    totp: Boolean(kyc?.hasTotpSecret),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -176,6 +193,23 @@ async function verifyChallenge(
   code: string,
   amountMinor: number,
 ): Promise<{ ok: boolean; error?: string }> {
+  // Read the channel from the row, never from the browser: a request cannot
+  // dodge the email/SMS hash check by claiming "totp".
+  const info = await twoFaChallengeInfo(challengeId);
+  if (!info.ok) return { ok: false, error: info.error ?? "challenge_not_found" };
+  if (info.action !== "withdraw_2fa") return { ok: false, error: "wrong_challenge" };
+  if (info.amountMinor !== amountMinor) return { ok: false, error: "amount_mismatch" };
+
+  if (info.channel === "totp") {
+    const seed = await readTotpSeed(userId);
+    if (!seed.ok) return { ok: false, error: seed.error };
+    const matched = await verifyTotp(seed.secret, code);
+    const consumed = await consumeTotpChallenge(challengeId, matched);
+    if (!consumed.ok) return { ok: false, error: consumed.error ?? "invalid_code" };
+    if (consumed.action !== "withdraw_2fa") return { ok: false, error: "wrong_challenge" };
+    return { ok: true };
+  }
+
   const res = await verifyTwoFaCode(challengeId, code);
   if (!res.ok) return { ok: false, error: res.error ?? "invalid_code" };
   if (res.action !== "withdraw_2fa") return { ok: false, error: "wrong_challenge" };
@@ -185,17 +219,35 @@ async function verifyChallenge(
   return { ok: true };
 }
 
+/** Decrypt the enrolled TOTP seed. Fails closed when the key or seed is absent. */
+async function readTotpSeed(
+  userId: number,
+): Promise<{ ok: true; secret: string } | { ok: false; error: string }> {
+  const key = keyFromEnv();
+  if (!key) return { ok: false, error: "totp_not_configured" };
+  const state = await getTotpState(userId);
+  if (!state?.totpSecretEnc) return { ok: false, error: "totp_not_enrolled" };
+  try {
+    return { ok: true, secret: decryptSecret(state.totpSecretEnc, key) };
+  } catch {
+    return { ok: false, error: "totp_not_configured" };
+  }
+}
+
 /**
  * The channel the user is actually set up to use. Email is the fallback:
  * it needs no enrolment. SMS needs a verified phone; TOTP needs an enrolled
  * secret. If the stored method is not usable, we fall back rather than fail
  * the whole withdrawal.
  */
-async function resolveChannel(
+function resolveChannel(
   kyc: Awaited<ReturnType<typeof getKycState>>,
-): Promise<"sms" | "email" | "totp"> {
-  if (kyc?.twoFaMethod === "sms" && kyc.phoneE164) return "sms";
-  if (kyc?.twoFaMethod === "totp" && kyc.hasTotpSecret) return "totp";
+  requested?: "sms" | "email" | "totp",
+): "sms" | "email" | "totp" {
+  const usable = availableChannels(kyc);
+  if (requested && usable[requested]) return requested;
+  if (kyc?.twoFaMethod === "sms" && usable.sms) return "sms";
+  if (kyc?.twoFaMethod === "totp" && usable.totp) return "totp";
   return "email";
 }
 
@@ -207,6 +259,10 @@ async function sendChallengeCode(
   channel: "sms" | "email" | "totp",
   userId: number,
 ): Promise<{ ok: boolean; error?: string }> {
+  // Authenticator app: nothing is sent and no code is stored. The customer
+  // reads the code from their own app; the challenge is consumed on match.
+  if (channel === "totp") return { ok: true };
+
   const code = generateOtp();
   const stored = await storeTwoFaCode(challenge.challengeId, hashOtp(code));
   if (!stored.ok) return { ok: false, error: stored.error ?? "store_failed" };
