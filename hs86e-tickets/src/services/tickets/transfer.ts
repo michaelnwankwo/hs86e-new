@@ -1,3 +1,4 @@
+import { persistIssuedTickets } from "@/services/tickets/durable-store";
 import { appUrl, hasWooCommerce } from "@/lib/env";
 import { currentOwnerEmail, passShareUrl } from "@/lib/ticket-payload";
 import { mintQrNonce, signTicketPayload } from "@/lib/ticket-token";
@@ -72,6 +73,7 @@ export async function transferPass(input: {
   };
 
   upsertIssuedTickets([updated]);
+  await persistIssuedTickets([updated]).catch(() => false);
   recordTransfer({ ticketId: ticket.ticketId, fromEmail: from, toEmail: to, at: now });
   updateDemoTicket(ticket.ticketId, updated);
 

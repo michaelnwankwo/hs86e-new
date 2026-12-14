@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import axios from "axios";
+import type { HttpsProxyAgent } from "https-proxy-agent";
 import { appUrl, getEnv, getEnvSafe } from "@/lib/env";
 
 const FLW_API = "https://api.flutterwave.com/v3";
@@ -209,6 +210,39 @@ function flwTransferReason(body: FlwTransferBody | undefined): { message: string
   return { message: providerMessage, complete };
 }
 
+/**
+ * Outbound request config for Flutterwave API calls.
+ *
+ * WHY THIS EXISTS
+ *   Flutterwave can require an allow-listed static IP for /transfers. Netlify
+ *   Functions egress from dynamic IPs, so a direct call fails the whitelist.
+ *   When FIXIE_URL is present the request is routed through that proxy (Fixie
+ *   provides a stable IP); when it is unset we call Flutterwave directly, which
+ *   is correct for hosts with a fixed IP and for local development.
+ *
+ *   This is belt-and-braces: the real fix is allow-listing the proxy's IP in
+ *   the Flutterwave dashboard. The code must never *silently* depend on a proxy
+ *   that is not configured, so the direct path stays the documented default.
+ */
+function proxyAgent(): { httpsAgent?: HttpsProxyAgent } {
+  const url = getEnvSafe().FIXIE_URL;
+  if (!url) return {};
+  try {
+    // Lazily required: a deployment without FIXIE_URL pays nothing for this.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { HttpsProxyAgent: Agent } = require("https-proxy-agent") as typeof import("https-proxy-agent");
+    return { httpsAgent: new Agent(url) };
+  } catch {
+    console.error("[hs86e] FIXIE_URL is set but https-proxy-agent is unavailable — calling Flutterwave directly.");
+    return {};
+  }
+}
+
+/** True when outbound Flutterwave traffic is routed through a proxy. */
+export function flutterwaveProxyEnabled(): boolean {
+  return Boolean(getEnvSafe().FIXIE_URL);
+}
+
 export async function initiateFlutterwaveTransfer(input: {
   accountBank: string;
   accountNumber: string;
@@ -233,6 +267,7 @@ export async function initiateFlutterwaveTransfer(input: {
       {
         headers: { Authorization: `Bearer ${secret}` },
         timeout: 20_000,
+        ...proxyAgent(),
       },
     );
     data = response.data;

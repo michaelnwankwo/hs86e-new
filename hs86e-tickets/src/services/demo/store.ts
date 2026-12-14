@@ -4,6 +4,7 @@ import { randomId } from "@/lib/utils";
 import type { IssuedTicket, ManifestAttendee, TicketStatus } from "@/lib/types";
 import { DEMO_EVENTS, findDemoEvent } from "./catalog";
 import { upsertIssuedTickets } from "@/services/tickets/ledger";
+import { persistIssuedTickets } from "@/services/tickets/durable-store";
 import { mintPassBatch } from "@/services/tickets/issue";
 
 export interface DemoOrder {
@@ -150,6 +151,7 @@ export function completeDemoOrder(orderId: number, gatewayEventId?: string) {
     order.tickets = tickets;
     order.status = "completed";
     upsertIssuedTickets(tickets);
+    void persistIssuedTickets(tickets).catch(() => false);
   }
   save(state);
   return order;
@@ -207,6 +209,7 @@ export function updateDemoTicket(ticketId: string, patch: Partial<IssuedTicket>)
       Object.assign(ticket, patch);
       save(state);
       upsertIssuedTickets([ticket]);
+      void persistIssuedTickets([ticket]).catch(() => false);
       return ticket;
     }
   }

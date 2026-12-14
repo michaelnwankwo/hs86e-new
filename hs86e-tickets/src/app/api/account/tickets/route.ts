@@ -9,6 +9,7 @@ import {
 import { guestEmailMatchEnabled, hasWooCommerce } from "@/lib/env";
 import { ensureIssuedTickets } from "@/services/tickets/issue";
 import { allLedgerTickets, presentForViewer, upsertIssuedTickets } from "@/services/tickets/ledger";
+import { getIssuedTicketsForEmail, persistIssuedTickets } from "@/services/tickets/durable-store";
 import { listOrdersForBillingEmail, listOrdersForCustomer, type WcOrderSummary } from "@/services/wp/woocommerce";
 import type { IssuedTicket } from "@/lib/types";
 
@@ -99,6 +100,13 @@ export async function GET() {
     }
   }
 
+  // Durable rows first: on Netlify the local ledger is per-instance, so a cold
+  // start would otherwise show an empty wallet for passes bought minutes ago.
+  for (const ticket of await getIssuedTicketsForEmail(viewerEmail).catch(() => [])) {
+    if (!ticket.ticketId) continue;
+    if (!found.has(ticket.ticketId)) found.set(ticket.ticketId, ticket);
+  }
+
   for (const ticket of allLedgerTickets()) {
     if (!ticket.ticketId) continue;
     const purchaser = String(ticket.purchaserEmail || ticket.attendeeEmail || "").trim().toLowerCase();
@@ -115,7 +123,11 @@ export async function GET() {
     if (byOrder !== 0) return byOrder;
     return (a.passIndex || 1) - (b.passIndex || 1);
   });
-  if (tickets.length > 0) upsertIssuedTickets(tickets);
+  if (tickets.length > 0) {
+    upsertIssuedTickets(tickets);
+    // Backfill the durable mirror for passes discovered via WooCommerce.
+    void persistIssuedTickets(tickets).catch(() => false);
+  }
 
   const presented = presentForViewer(tickets, viewerEmail);
 

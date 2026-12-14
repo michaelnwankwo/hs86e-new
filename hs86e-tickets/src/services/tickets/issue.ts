@@ -6,6 +6,7 @@ import type { IssuedTicket } from "@/lib/types";
 import { fetchTicketsForOrder } from "@/services/wp/fooevents";
 import { addOrderMeta, getOrder } from "@/services/wp/woocommerce";
 import { ticketsForOrder, upsertIssuedTickets } from "./ledger";
+import { getIssuedTicketsForOrder, persistIssuedTickets } from "./durable-store";
 
 const META_KEY = "_hs86e_issued_tickets";
 
@@ -96,7 +97,10 @@ export async function ensureIssuedTickets(orderId: number): Promise<IssuedTicket
     const eventName = order.line_items?.[0]?.name || "HS86E Event";
     const email = (order.billing?.email || "").trim().toLowerCase();
 
-    let tickets = ticketsForOrder(orderId);
+    // Durable row first: on Netlify the local ledger is per-instance, so after
+    // a cold start this is the only place the existing passes still exist.
+    let tickets = await getIssuedTicketsForOrder(orderId).catch(() => []);
+    if (tickets.length === 0) tickets = ticketsForOrder(orderId);
     if (tickets.length === 0) {
       tickets = parseStored(order.meta_data?.find((m) => m.key === META_KEY)?.value);
     }
@@ -133,9 +137,12 @@ export async function ensureIssuedTickets(orderId: number): Promise<IssuedTicket
       assignedEmail: ticket.assignedEmail || ticket.attendeeEmail || email,
     }));
     upsertIssuedTickets(unique);
+    // Durable mirror — best-effort; local dev and a Supabase outage still work.
+    await persistIssuedTickets(unique).catch(() => false);
     await addOrderMeta(orderId, META_KEY, JSON.stringify(unique)).catch(() => undefined);
     return unique;
   }
 
-  return annotatePasses(ticketsForOrder(orderId));
+  const durable = await getIssuedTicketsForOrder(orderId).catch(() => []);
+  return annotatePasses(durable.length > 0 ? durable : ticketsForOrder(orderId));
 }

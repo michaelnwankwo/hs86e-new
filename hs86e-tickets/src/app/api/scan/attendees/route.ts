@@ -4,6 +4,7 @@ import { isDemoMode } from "@/lib/env";
 import type { ManifestAttendee } from "@/lib/types";
 import { demoManifest } from "@/services/demo/store";
 import { ticketsForEvent } from "@/services/tickets/ledger";
+import { getIssuedTicketsForEvent } from "@/services/tickets/durable-store";
 import { fetchAttendeeManifest } from "@/services/wp/fooevents";
 
 export const dynamic = "force-dynamic";
@@ -69,6 +70,11 @@ async function handleGet(request: Request) {
     }
   }
 
+  // Durable rows first so a cold instance still serves the full manifest,
+  // then the local mirror (which may hold newer in-instance admissions).
+  for (const ticket of await getIssuedTicketsForEvent(eventId).catch(() => [])) {
+    map.set(ticket.ticketId, asManifest(ticket));
+  }
   for (const ticket of ticketsForEvent(eventId)) {
     map.set(ticket.ticketId, asManifest(ticket));
   }

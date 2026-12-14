@@ -13,6 +13,11 @@ import {
   getFallbackCheckin,
   recordFallbackCheckin,
 } from "@/services/tickets/wp-fallback";
+import {
+  claimAdmission,
+  getAdmission,
+  getIssuedTicket,
+} from "@/services/tickets/durable-store";
 import type { IssuedTicket, ScanValidateResponse } from "@/lib/types";
 import { TRANSFER_VOID_MESSAGE, TRANSFER_VOID_STATUS } from "@/lib/constants";
 
@@ -85,6 +90,18 @@ async function withTicketLock(
 
 function resolveTicket(ticketId: string) {
   return ticketById(ticketId) || findTicket(ticketId);
+}
+
+/**
+ * Durable resolution: Supabase first, then the local/demo ledger.
+ *
+ * On Netlify the local ledger is per-instance, so after a cold start the only
+ * way to know a pass exists is the durable row. Falling back keeps local dev
+ * and a Supabase outage working exactly as before.
+ */
+async function resolveTicketDurable(ticketId: string): Promise<IssuedTicket | null> {
+  const durable = await getIssuedTicket(ticketId).catch(() => null);
+  return durable ?? resolveTicket(ticketId);
 }
 
 function tokenRejected(
@@ -236,7 +253,7 @@ async function handlePost(request: Request) {
   const { eventId, deviceId, scannedAt, replay } = parsed.data;
   const when = scannedAt || new Date().toISOString();
 
-  const local = resolveTicket(ticketId);
+  const local = await resolveTicketDurable(ticketId);
 
   if (local) {
     const revoked = tokenRejected(local, raw, scannedAt);
@@ -270,7 +287,63 @@ async function handlePost(request: Request) {
     // CAS the status flip so two staff devices scanning the same pass at the
     // same instant cannot both admit it.
     return await withTicketLock(ticketId, async () => {
-      const fresh = resolveTicket(ticketId);
+      const fresh = (await resolveTicketDurable(ticketId)) ?? local;
+
+      // ---- DURABLE CLAIM (authority) ------------------------------------
+      // A primary-key insert on ticket_checkins. It is atomic across lambda
+      // instances and survives cold starts, which the filesystem ledger never
+      // could. "already" means another scan — possibly on another instance,
+      // possibly minutes ago — has admitted this pass.
+      const claim = await claimAdmission({
+        ticketId,
+        eventId: fresh?.eventId || eventId,
+        deviceId,
+        checkedInAt: when,
+        attendeeName: fresh?.attendeeName,
+        eventName: fresh?.eventName,
+        source: "local_ledger",
+      }).catch(() => ({ status: "unavailable" as const }));
+
+      if (claim.status === "already") {
+        if (replay) return alreadySyncedResponse(ticketId, fresh);
+        return NextResponse.json({
+          verdict: "duplicate",
+          ticketId,
+          attendeeName: fresh?.attendeeName,
+          attendeeEmail: fresh?.attendeeEmail,
+          attendeePhone: fresh?.attendeePhone,
+          tier: fresh?.tier,
+          eventName: fresh?.eventName,
+          checkedInAt: claim.previous.checkedInAt,
+          message: passMessage(fresh ?? local, true),
+          passIndex: fresh?.passIndex,
+          passTotal: fresh?.passTotal,
+        } satisfies ScanValidateResponse);
+      }
+
+      if (claim.status === "claimed") {
+        // Keep the local mirror warm for this instance, best-effort.
+        checkInLedgerTicket(ticketId, when);
+        checkInDemoTicket(ticketId, when);
+        const siblings = ticketsForOrder(fresh?.orderId ?? local.orderId);
+        const total = fresh?.passTotal || siblings.length || 1;
+        const index = fresh?.passIndex || 1;
+        return NextResponse.json({
+          verdict: "valid",
+          ticketId,
+          attendeeName: fresh?.attendeeName,
+          attendeeEmail: fresh?.attendeeEmail,
+          attendeePhone: fresh?.attendeePhone,
+          tier: fresh?.tier,
+          eventName: fresh?.eventName,
+          checkedInAt: when,
+          message: `Ticket ${index} of ${total} checked in`,
+          passIndex: index,
+          passTotal: total,
+        } satisfies ScanValidateResponse);
+      }
+
+      // ---- Supabase unreachable: previous local behaviour ----------------
       if (fresh?.status === "Checked In") {
         if (replay) return alreadySyncedResponse(ticketId, fresh);
         return NextResponse.json({
@@ -288,7 +361,6 @@ async function handlePost(request: Request) {
         } satisfies ScanValidateResponse);
       }
 
-      // CAS: exactly one caller can flip this pass to Checked In.
       const ledgerCas = checkInLedgerTicket(ticketId, when);
       const demoCas = checkInDemoTicket(ticketId, when);
       if (!ledgerCas.transitioned && !demoCas.transitioned) {
@@ -362,6 +434,60 @@ async function handlePost(request: Request) {
     // a re-scan on this function instance becomes a duplicate. Plain, unknown
     // FooEvents IDs still need a trusted local manifest (client-side fallback).
     if (result.wpPermissionDenied && !result.wpBlocked403 && verifyRawScanSignature(ticketId, raw)) {
+      // Durable CAS first: WordPress could not record this, so OUR store is the
+      // only duplicate authority. Claim before admitting, so a second scan —
+      // even after a cold start or on another instance — is a duplicate.
+      const claim = await claimAdmission({
+        ticketId,
+        eventId,
+        deviceId,
+        checkedInAt: when,
+        attendeeName: result.ticket?.attendeeName || "Verified ticket holder",
+        eventName: result.ticket?.eventName,
+        source: "signature_fallback",
+        wpSyncPending: true,
+        wpDetail: "HTTP 403 — app HMAC/TOTP verified while FooEvents permission check was blocked",
+      }).catch(() => ({ status: "unavailable" as const }));
+
+      if (claim.status === "already") {
+        const previous = getFallbackCheckin(ticketId);
+        if (replay) return alreadySyncedResponse(ticketId, result.ticket);
+        return NextResponse.json({
+          verdict: "duplicate",
+          ticketId,
+          attendeeName: result.ticket?.attendeeName || previous?.attendeeName || "Verified ticket holder",
+          eventName: result.ticket?.eventName ?? previous?.eventName,
+          checkedInAt: claim.previous.checkedInAt,
+          wpSyncPending: true,
+          message: "ALREADY SCANNED / ADMISSION DENIED",
+        } satisfies ScanValidateResponse);
+      }
+
+      if (claim.status === "claimed") {
+        // Keep the local mirror for this instance / for /api/scan/wp-sync.
+        recordFallbackCheckin({
+          ticketId,
+          eventId,
+          checkedInAt: when,
+          deviceId,
+          attendeeName: result.ticket?.attendeeName || "Verified ticket holder",
+          eventName: result.ticket?.eventName,
+          synced: false,
+          wpDetail: "HTTP 403 — app HMAC/TOTP verified while FooEvents permission check was blocked",
+        });
+        return NextResponse.json({
+          verdict: "valid",
+          ticketId,
+          attendeeName: result.ticket?.attendeeName || "Verified ticket holder",
+          eventName: result.ticket?.eventName,
+          checkedInAt: when,
+          wpSyncPending: true,
+          signatureVerified: true,
+          message: "QR signature verified — checked in locally; WordPress blocked the write (403). Remote sync is queued.",
+        } satisfies ScanValidateResponse);
+      }
+
+      // Store unreachable — fall back to the previous local-only behaviour.
       const recorded = recordFallbackCheckin({
         ticketId,
         eventId,
@@ -398,7 +524,59 @@ async function handlePost(request: Request) {
     }
 
     if (result.verdict === "valid" && result.wpBlocked403) {
-      // CAS: only one of the racing staff devices records (and admits) it.
+      // Durable CAS first — same reasoning as the signature path above.
+      const claim403 = await claimAdmission({
+        ticketId,
+        eventId,
+        deviceId,
+        checkedInAt: when,
+        attendeeName: result.ticket?.attendeeName,
+        eventName: result.ticket?.eventName,
+        source: "signature_fallback",
+        wpSyncPending: true,
+        wpDetail: "HTTP 403 — FooEvents capability check refused the check-in write",
+      }).catch(() => ({ status: "unavailable" as const }));
+
+      if (claim403.status === "already") {
+        const previous = getFallbackCheckin(ticketId);
+        if (replay) return alreadySyncedResponse(ticketId, result.ticket);
+        return NextResponse.json({
+          verdict: "duplicate",
+          ticketId,
+          attendeeName: result.ticket?.attendeeName ?? previous?.attendeeName,
+          eventName: result.ticket?.eventName ?? previous?.eventName,
+          checkedInAt: claim403.previous.checkedInAt,
+          wpSyncPending: true,
+          message: "ALREADY SCANNED / ADMISSION DENIED",
+        } satisfies ScanValidateResponse);
+      }
+
+      if (claim403.status === "claimed") {
+        recordFallbackCheckin({
+          ticketId,
+          eventId,
+          checkedInAt: when,
+          deviceId,
+          attendeeName: result.ticket?.attendeeName,
+          eventName: result.ticket?.eventName,
+          synced: false,
+          wpDetail: "HTTP 403 — FooEvents capability check refused the check-in write",
+        });
+        return NextResponse.json({
+          verdict: "valid",
+          ticketId,
+          attendeeName: result.ticket?.attendeeName,
+          attendeeEmail: result.ticket?.attendeeEmail,
+          attendeePhone: result.ticket?.attendeePhone,
+          tier: result.ticket?.tier,
+          eventName: result.ticket?.eventName,
+          checkedInAt: when,
+          wpSyncPending: true,
+          message: result.message,
+        } satisfies ScanValidateResponse);
+      }
+
+      // Store unreachable — previous local-only behaviour.
       const recorded = recordFallbackCheckin({
         ticketId,
         eventId,
@@ -438,6 +616,20 @@ async function handlePost(request: Request) {
 
     if (replay && result.verdict === "duplicate" && !result.wpPermissionDenied && !result.wpBlocked403) {
       return alreadySyncedResponse(ticketId, result.ticket);
+    }
+
+    // WordPress confirmed the check-in: mirror it durably so a later scan on a
+    // cold instance still sees the admission.
+    if (result.verdict === "valid") {
+      await claimAdmission({
+        ticketId,
+        eventId,
+        deviceId,
+        checkedInAt: result.ticket?.checkedInAt || when,
+        attendeeName: result.ticket?.attendeeName,
+        eventName: result.ticket?.eventName,
+        source: "wp_sync",
+      }).catch(() => undefined);
     }
 
     return NextResponse.json({

@@ -126,6 +126,15 @@ const schema = z.object({
   DOJAH_APP_ID: optionalString,
   DOJAH_SECRET_KEY: optionalString,
   DOJAH_BASE_URL: optionalUrl,
+  /**
+   * Optional outbound HTTP proxy for Flutterwave calls (Fixie).
+   *
+   * Flutterwave can require a static egress IP for transfers, which Netlify
+   * Functions cannot provide. Setting FIXIE_URL routes outbound payment calls
+   * through the proxy so the allow-listed IP is the proxy's. Unset = direct,
+   * which is correct for fixed-IP hosts and local development.
+   */
+  FIXIE_URL: optionalUrl,
   /** Termii SMS. Off when the key or sender ID is missing. */
   TERMII_API_KEY: optionalString,
   TERMII_BASE_URL: optionalUrl,
@@ -185,6 +194,7 @@ export function getEnv(): AppEnv {
     DOJAH_APP_ID: process.env.DOJAH_APP_ID,
     DOJAH_SECRET_KEY: process.env.DOJAH_SECRET_KEY,
     DOJAH_BASE_URL: process.env.DOJAH_BASE_URL,
+    FIXIE_URL: process.env.FIXIE_URL,
     TERMII_API_KEY: process.env.TERMII_API_KEY,
     TERMII_BASE_URL: process.env.TERMII_BASE_URL,
     TERMII_SENDER_ID: process.env.TERMII_SENDER_ID,

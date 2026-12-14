@@ -5,6 +5,7 @@ import {
   listPendingFallbackCheckins,
   markFallbackSynced,
 } from "@/services/tickets/wp-fallback";
+import { listPendingAdmissions, markAdmissionSynced } from "@/services/tickets/durable-store";
 
 /**
  * Reconciliation endpoint for the 403 local-fallback ledger. After the
@@ -24,7 +25,27 @@ export async function POST() {
     return NextResponse.json({ error: "Staff session required" }, { status: 401 });
   }
 
-  const pending = listPendingFallbackCheckins();
+  // Cold instances do not have the local ledger, so reconcile the durable
+  // pending list too and merge by ticketId.
+  const durablePending = await listPendingAdmissions().catch(() => []);
+  const merged = new Map<string, { ticketId: string; eventId: string; checkedInAt: string; deviceId: string }>();
+  for (const row of durablePending) {
+    merged.set(row.ticketId, {
+      ticketId: row.ticketId,
+      eventId: row.eventId ?? "",
+      checkedInAt: row.checkedInAt,
+      deviceId: row.deviceId ?? "wp-sync",
+    });
+  }
+  for (const row of listPendingFallbackCheckins()) {
+    merged.set(row.ticketId, {
+      ticketId: row.ticketId,
+      eventId: row.eventId,
+      checkedInAt: row.checkedInAt,
+      deviceId: row.deviceId || "wp-sync",
+    });
+  }
+  const pending = [...merged.values()];
   const results: { ticketId: string; outcome: string }[] = [];
   let synced = 0;
 
@@ -42,6 +63,7 @@ export async function POST() {
         (result.verdict === "valid" && !result.wpBlocked403) || result.verdict === "duplicate";
       if (reachedWp) {
         markFallbackSynced(entry.ticketId);
+        await markAdmissionSynced(entry.ticketId).catch(() => false);
         synced += 1;
         results.push({ ticketId: entry.ticketId, outcome: `synced (${result.verdict})` });
       } else {
