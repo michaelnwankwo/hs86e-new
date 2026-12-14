@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { ShieldCheck, X } from "lucide-react";
 import { formatMoney } from "@/lib/utils";
 import { depositsPausedUI } from "@/lib/deposit-ui";
+import { BankSelect, type BankOption } from "@/components/wallet/BankSelect";
 
 export const QUICK_AMOUNTS = [100_000, 500_000, 1_000_000, 2_500_000]; // kobo
 
@@ -155,8 +156,9 @@ export function DepositModal({ onClose }: { onClose: () => void }) {
 
 export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
   const [amount, setAmount] = useState("");
-  const [bankName, setBankName] = useState("");
-  const [bankCode, setBankCode] = useState("");
+  // Single source of truth: the picker returns name + Flutterwave code together,
+  // so the two can never drift apart (the old bug: "GTBank" typed next to "044").
+  const [bank, setBank] = useState<BankOption | null>(null);
   const [accountNumber, setAccountNumber] = useState("");
   const [accountName, setAccountName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -181,7 +183,7 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
   const fee = withdrawalFeePreview(amountMinor);
   const nubanOk = /^\d{10}$/.test(accountNumber);
   const valid =
-    Number.isInteger(amountMinor) && amountMinor >= 50_000 && nubanOk && bankName.trim() && bankCode.trim() && accountName.trim();
+    Number.isInteger(amountMinor) && amountMinor >= 50_000 && nubanOk && Boolean(bank?.code) && accountName.trim();
 
   // 60s resend cooldown countdown after a challenge is issued.
   useEffect(() => {
@@ -192,8 +194,8 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
 
   const body = () => ({
     amountMinor,
-    bankCode: bankCode.trim(),
-    bankName: bankName.trim(),
+    bankCode: bank?.code ?? "",
+    bankName: bank?.name ?? "",
     accountNumber,
     accountName: accountName.trim(),
   });
@@ -231,6 +233,12 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
         );
       } else if (res.status === 409 && b.error === "kyc_pending") {
         setError("Your ID verification is still under review. Try again shortly.");
+      } else if (b.error === "invalid_bank_code" || b.error === "unknown_bank_code") {
+        setError(
+          typeof b.message === "string" && b.message
+            ? b.message
+            : "Choose your bank from the list and try again.",
+        );
       } else if (b.error === "amount_too_large") {
         setError("That amount is above the ₦100,000 per-withdrawal limit. Split it into smaller requests.");
       } else {
@@ -288,6 +296,18 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
         );
         return;
       }
+      // The bank + account pair failed Flutterwave's resolve check. The server
+      // sends a sentence naming the bank, so show it as-is: it is the only
+      // message that tells the customer what to actually correct.
+      if (b.error === "account_resolve_failed") {
+        setError(
+          typeof b.message === "string" && b.message
+            ? b.message
+            : "We could not confirm that account number with the selected bank. Check the number and the bank, then try again.",
+        );
+        return;
+      }
+
       const msg =
         b.error === "invalid_code" || b.error === "too_many_attempts"
           ? "That code is wrong or has expired. Request a new one."
@@ -382,10 +402,16 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
             className="mt-2 min-h-12 w-full rounded-xl border border-gold/25 bg-[#0b0b0b] px-4 text-lg text-ink outline-none focus:border-gold/60"
             autoFocus
           />
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <Field label="Bank name" value={bankName} onChange={setBankName} placeholder="GTBank" />
-            <Field label="Bank code" value={bankCode} onChange={setBankCode} placeholder="058" mono />
-          </div>
+          <BankSelect
+            value={bank?.code ?? ""}
+            onChange={(next) => setBank(next)}
+            disabled={busy}
+            error={
+              accountNumber.length === 10 && !nubanOk
+                ? "That account number does not look right."
+                : undefined
+            }
+          />
           <Field
             label="Account number (NUBAN)"
             value={accountNumber}

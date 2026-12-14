@@ -21,6 +21,8 @@ import { generateOtp, hashOtp } from "@/lib/wallet/otp";
 import { sendTermiiSms } from "@/lib/wallet/termii";
 import { decryptSecret, keyFromEnv } from "@/lib/wallet/totp-cipher";
 import { verifyTotp } from "@/lib/wallet/totp";
+import { resolveFlutterwaveAccount } from "@/services/payments/flutterwave";
+import { findBankByCode, isFlutterwaveBankCode } from "@/services/payments/banks";
 
 export const dynamic = "force-dynamic";
 
@@ -54,7 +56,8 @@ export const dynamic = "force-dynamic";
 const BodySchema = z
   .object({
     amountMinor: z.number().int().min(MIN_WITHDRAWAL_MINOR),
-    bankCode: z.string().min(1).max(10),
+    // Flutterwave codes are 3-4 digits, or 5-6 for fintechs ("999992" OPay).
+    bankCode: z.string().trim().regex(/^\d{3,6}$/, "Choose your bank from the list"),
     bankName: z.string().min(1).max(80),
     accountNumber: z.string().regex(/^\d{10}$/, "NUBAN must be 10 digits"),
     accountName: z.string().min(1).max(120),
@@ -85,6 +88,53 @@ export async function POST(request: Request) {
     );
   }
   const body = parsed.data;
+
+  // ---- Bank integrity: reject a code the picker could not have produced. ----
+  // This is the server-side half of the dropdown. A client that skips the UI
+  // still cannot store a code Flutterwave will refuse at payout time.
+  if (!isFlutterwaveBankCode(body.bankCode)) {
+    return NextResponse.json(
+      { error: "invalid_bank_code", message: "Choose your bank from the list." },
+      { status: 400 },
+    );
+  }
+  const bank = await findBankByCode(body.bankCode);
+  if (!bank) {
+    return NextResponse.json(
+      {
+        error: "unknown_bank_code",
+        message: "That bank is not on the current list. Choose your bank from the list and try again.",
+      },
+      { status: 400 },
+    );
+  }
+
+  // Trust the catalogue for the name; the label the browser sent is only used
+  // when the catalogue is the offline fallback and has no entry for this code.
+  const bankName = bank.name;
+  const normalised = { ...body, bankName };
+
+  // ---- Account resolve: catch a mismatched bank + account NOW, not at payout.
+  // Only on the final step (when a challenge code is present) so we do not
+  // spend an API call before the customer has even asked for a code.
+  if (body.challengeId && body.code) {
+    const resolved = await resolveFlutterwaveAccount({
+      accountBank: body.bankCode,
+      accountNumber: body.accountNumber,
+    });
+    if (!resolved.ok && resolved.reason === "not_found") {
+      // Funds were never reserved, so this is a clean retry for the customer.
+      return NextResponse.json(
+        {
+          error: "account_resolve_failed",
+          message: `We could not confirm that account number with ${bank.name}. Check the 10-digit number and that you picked the right bank, then try again.`,
+          bankName: bank.name,
+          accountNumber: body.accountNumber,
+        },
+        { status: 422 },
+      );
+    }
+  }
 
   const require2fa = twoFaEnabled();
 
@@ -122,7 +172,7 @@ export async function POST(request: Request) {
         { status: 401 },
       );
     }
-    return finalizeWithdrawal(userId, body);
+    return finalizeWithdrawal(userId, normalised);
   }
 
   // ---- Step 1: KYC verified, so issue a fresh 2FA challenge. ----
@@ -135,7 +185,7 @@ export async function POST(request: Request) {
       amountMinor: body.amountMinor,
       feeMinor: withdrawalFeeMinor(body.amountMinor),
       bankCode: body.bankCode,
-      bankName: body.bankName,
+      bankName,
       accountNumber: body.accountNumber,
       accountName: body.accountName,
       ref,

@@ -1,7 +1,12 @@
 import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { settleWithdrawal, supabaseAdmin } from "@/lib/wallet/store";
-import { FlutterwaveTransferError, initiateFlutterwaveTransfer } from "@/services/payments/flutterwave";
+import {
+  FlutterwaveTransferError,
+  initiateFlutterwaveTransfer,
+  resolveFlutterwaveAccount,
+} from "@/services/payments/flutterwave";
+import { findBankByCode } from "@/services/payments/banks";
 
 function verifyAdminPin(pin: string): boolean {
   const expected = process.env.ADMIN_WITHDRAWAL_PIN?.trim() ?? "";
@@ -73,13 +78,24 @@ export async function POST(
   const bankCode = String(row.bank_code ?? "").trim();
   const accountNumber = String(row.account_number ?? "").trim();
   if (!/^\d{3,6}$/.test(bankCode)) {
+    // Only possible on records created before the bank picker shipped, when the
+    // customer typed a bank name into the code field. The picker cannot produce
+    // this, so the fix is a fresh request rather than an admin-side patch.
     return NextResponse.json(
       {
-        error: `The saved bank code "${bankCode || "(empty)"}" is not a Flutterwave bank code. Flutterwave needs the numeric code, for example 058 for GTBank. Ask the customer for the code, then reject and re-request the withdrawal.`,
+        error: `This withdrawal was created before the bank list was added, and its saved bank code "${bankCode || "(empty)"}" is not a Flutterwave code. It cannot be paid by transfer. Reject it so the funds return to the customer's wallet, then ask them to request the withdrawal again — they will now pick the bank from the list.`,
+        stage: "legacy_record",
+        legacyRecord: true,
       },
       { status: 400 },
     );
   }
+
+  // Name the bank for the admin, and warn when the stored code is not one we
+  // recognise — that usually means a stale or hand-typed code.
+  const knownBank = await findBankByCode(bankCode);
+  const storedName = String(row.bank_name ?? "").trim();
+  const bankLabel = knownBank?.name || storedName || `code ${bankCode}`;
   if (!/^\d{10}$/.test(accountNumber)) {
     return NextResponse.json(
       {
@@ -93,6 +109,25 @@ export async function POST(
     return NextResponse.json(
       { error: `The saved net amount (${String(row.net_minor)} kobo) is not a valid payout amount. Fix the request before you pay.` },
       { status: 400 },
+    );
+  }
+
+  // Resolve first: Flutterwave's /transfers reports a bank/account mismatch as a
+  // bare "Account resolve failed", which tells an admin nothing actionable.
+  const resolved = await resolveFlutterwaveAccount({ accountBank: bankCode, accountNumber });
+  if (!resolved.ok && resolved.reason === "not_found") {
+    return NextResponse.json(
+      {
+        error:
+          `Flutterwave could not resolve account ${accountNumber} at ${bankLabel}. ` +
+          `The customer's bank details do not match, so the payout was not attempted and no money moved. ` +
+          `Reject this request (funds return to their wallet) and ask them to submit it again with the bank picked from the list.`,
+        stage: "resolve",
+        bankName: bankLabel,
+        bankCode,
+        providerMessage: resolved.message,
+      },
+      { status: 422 },
     );
   }
 

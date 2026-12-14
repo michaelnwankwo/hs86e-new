@@ -243,6 +243,69 @@ export function flutterwaveProxyEnabled(): boolean {
   return Boolean(getEnvSafe().FIXIE_URL);
 }
 
+/**
+ * Ask Flutterwave to resolve an account, the same check its /transfers call
+ * performs internally.
+ *
+ * WHY: "Transfer creation failed — Account resolve failed" is the symptom of a
+ * bank code that does not match the account number. Running this BEFORE the
+ * customer's funds are reserved turns that into an immediate, field-level
+ * message instead of a failure an admin discovers at payout time.
+ *
+ * Returns `unknown` (never throws) when the check itself cannot run, so a
+ * Flutterwave hiccup cannot block withdrawals.
+ */
+export async function resolveFlutterwaveAccount(input: {
+  accountBank: string;
+  accountNumber: string;
+}): Promise<
+  | { ok: true; accountName: string }
+  | { ok: false; reason: "not_found" | "unknown"; message: string }
+> {
+  const secret = getEnvSafe().FLW_SECRET_KEY;
+  if (!secret) return { ok: false, reason: "unknown", message: "FLW_SECRET_KEY is not configured" };
+
+  try {
+    const res = await axios.post<{
+      status?: string;
+      message?: string;
+      data?: { account_name?: string; account_number?: string };
+    }>(
+      `${FLW_API}/accounts/resolve`,
+      {
+        account_number: input.accountNumber,
+        account_bank: input.accountBank,
+      },
+      {
+        headers: { Authorization: `Bearer ${secret}` },
+        timeout: 10_000,
+        ...proxyAgent(),
+      },
+    );
+    const name = res.data?.data?.account_name;
+    if (res.data?.status === "success" && typeof name === "string" && name.trim()) {
+      return { ok: true, accountName: name.trim() };
+    }
+    return { ok: false, reason: "not_found", message: res.data?.message || "Account not found" };
+  } catch (err) {
+    if (axios.isAxiosError(err)) {
+      // 4xx from Flutterwave is a definitive "these two do not belong together".
+      // 5xx/timeouts are our problem, not the customer's — do not block on them.
+      const status = err.response?.status ?? null;
+      const body = err.response?.data as { message?: string } | undefined;
+      if (status !== null && status >= 400 && status < 500) {
+        return {
+          ok: false,
+          reason: "not_found",
+          message: body?.message || "Flutterwave could not resolve this account with the selected bank",
+        };
+      }
+      return { ok: false, reason: "unknown", message: `resolve check unavailable (HTTP ${status ?? "none"})` };
+    }
+    return { ok: false, reason: "unknown", message: err instanceof Error ? err.message : "resolve failed" };
+  }
+}
+
 export async function initiateFlutterwaveTransfer(input: {
   accountBank: string;
   accountNumber: string;
