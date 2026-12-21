@@ -34,6 +34,8 @@ export const MANIFEST_STORE = "attendees";
 export const MANIFEST_META_STORE = "meta";
 
 export const SCAN_DEBOUNCE_MS = 3000;
+/** Verified and failed scan results stay readable for 7 seconds. */
+export const SCAN_RESULT_MS = 7000;
 export const SCAN_QRBOX = 250;
 export const SCAN_FPS = 10;
 export const SCAN_FLASH_MS = 300;

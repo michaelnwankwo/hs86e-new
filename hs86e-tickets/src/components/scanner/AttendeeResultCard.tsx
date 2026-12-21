@@ -1,9 +1,12 @@
 "use client";
 
-import { AlertTriangle, Ban, CheckCircle2, XCircle } from "lucide-react";
+import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { AlertTriangle, Ban, CheckCircle2, X, XCircle } from "lucide-react";
 import type { ScanValidateResponse } from "@/lib/types";
 import { TRANSFER_VOID_STATUS } from "@/lib/constants";
 import { cn } from "@/lib/utils";
+
+const SWIPE_DISMISS_PX = 64;
 
 function formatProcessedAt(value?: string) {
   if (!value) return "";
@@ -13,7 +16,13 @@ function formatProcessedAt(value?: string) {
   return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()}, ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-export function AttendeeResultCard({ result }: { result: ScanValidateResponse }) {
+export function AttendeeResultCard({
+  result,
+  onDismiss,
+}: {
+  result: ScanValidateResponse;
+  onDismiss?: () => void;
+}) {
   const valid = result.verdict === "valid" || result.verdict === "already_synced";
   const duplicate = result.verdict === "duplicate";
   const transferred = result.verdict === "transferred";
@@ -33,11 +42,75 @@ export function AttendeeResultCard({ result }: { result: ScanValidateResponse })
       : result.statusLabel || (transferred ? TRANSFER_VOID_STATUS : result.verdict.toUpperCase());
 
   const processedAt = duplicate ? formatProcessedAt(result.checkedInAt) : "";
+  const [offset, setOffset] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const startRef = useRef({ x: 0, y: 0, pointerId: -1, horizontal: false });
+
+  const finishDrag = useCallback(
+    (cancelled = false) => {
+      setDragging(false);
+      if (!cancelled && onDismiss && Math.abs(offset) >= SWIPE_DISMISS_PX) {
+        onDismiss();
+        return;
+      }
+      setOffset(0);
+    },
+    [offset, onDismiss],
+  );
+
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!onDismiss) return;
+    if ((event.target as HTMLElement).closest("button")) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    startRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      pointerId: event.pointerId,
+      horizontal: false,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDragging(true);
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!dragging || startRef.current.pointerId !== event.pointerId) return;
+    const dx = event.clientX - startRef.current.x;
+    const dy = event.clientY - startRef.current.y;
+    if (!startRef.current.horizontal) {
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (absY > 12 && absY > absX) {
+        finishDrag(true);
+        return;
+      }
+      if (absX < 8 || absX < absY) return;
+      startRef.current.horizontal = true;
+    }
+    setOffset(dx);
+  }
+
+  function onPointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+    if (startRef.current.pointerId !== event.pointerId) return;
+    finishDrag(false);
+  }
+
+  function onPointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
+    if (startRef.current.pointerId === event.pointerId) finishDrag(true);
+  }
 
   return (
     <div
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      style={{
+        transform: `translateX(${offset}px)`,
+        opacity: dragging ? Math.max(0.35, 1 - Math.abs(offset) / 240) : 1,
+        touchAction: "pan-y",
+      }}
       className={cn(
-        "min-w-0 rounded-2xl border p-4",
+        "min-w-0 rounded-2xl border p-4 transition-[opacity]",
         valid
           ? "border-emerald-300/35 bg-emerald-950/45"
           : "border-danger-bright/55 bg-[#171016]",
@@ -52,6 +125,16 @@ export function AttendeeResultCard({ result }: { result: ScanValidateResponse })
           <span className="shrink-0 rounded-full border border-emerald-300/30 bg-emerald-900/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
             SYNC QUEUED
           </span>
+        ) : null}
+        {onDismiss ? (
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label="Dismiss scan result"
+            className="-mr-1 -mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-full text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" aria-hidden />
+          </button>
         ) : null}
       </div>
 

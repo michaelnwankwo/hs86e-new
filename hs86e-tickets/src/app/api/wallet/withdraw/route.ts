@@ -390,7 +390,16 @@ function mapReservation(
 ) {
   if (!reserved.ok) {
     if (reserved.error === "kyc_required") {
-      return NextResponse.json({ error: "kyc_required", kycStatus: reserved.kycStatus }, { status: 403 });
+      const error =
+        reserved.kycStatus === "pending"
+          ? "kyc_pending"
+          : reserved.kycStatus === "rejected"
+            ? "kyc_rejected"
+            : "kyc_required";
+      return NextResponse.json(
+        { error, kycStatus: reserved.kycStatus },
+        { status: error === "kyc_pending" ? 409 : 403 },
+      );
     }
     const status = reserved.error === "insufficient_funds" ? 409 : 400;
     return NextResponse.json(

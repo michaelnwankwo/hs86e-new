@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { hasWooCommerce, isDemoMode } from "@/lib/env";
 import { findTicket, findTicketsByOrder } from "@/services/demo/store";
 import { ensureIssuedTickets } from "@/services/tickets/issue";
+import { getIssuedTicket, getIssuedTicketsForOrder } from "@/services/tickets/durable-store";
 import { presentForViewer, ticketById, ticketsForOrder, upsertIssuedTickets } from "@/services/tickets/ledger";
 import { getOrder } from "@/services/wp/woocommerce";
 import type { IssuedTicket } from "@/lib/types";
@@ -56,18 +57,25 @@ async function handleGet(request: Request) {
 
   const matched: IssuedTicket[] = [];
   if (ticketQuery) {
-    const hit = ticketById(ticketQuery) || findTicket(ticketQuery);
+    // Durable lookup survives serverless cold starts; local/demo remain fallbacks.
+    const durableHit = await getIssuedTicket(ticketQuery).catch(() => null);
+    const hit = durableHit || ticketById(ticketQuery) || findTicket(ticketQuery);
     if (hit) matched.push(hit);
   }
 
   if (hasOrder) {
     // Local order data is only disclosed when the caller proves possession of
     // the unguessable order key. The order number alone is not authorization.
-    matched.push(...ticketsForOrder(orderId, key));
+    const localForOrder = ticketsForOrder(orderId, key);
+    matched.push(...localForOrder);
+    const durableForOrder = (await getIssuedTicketsForOrder(orderId).catch(() => [])).filter(
+      (ticket) => String(ticket.orderKey || "") === key,
+    );
+    matched.push(...durableForOrder);
     if (isDemoMode()) {
       const demoOrder = findTicketsByOrder(orderId, key);
       if (demoOrder?.status === "completed") matched.push(...demoOrder.tickets);
-    } else if (hasWooCommerce()) {
+    } else if (hasWooCommerce() && localForOrder.length === 0 && durableForOrder.length === 0) {
       try {
         const order = await getOrder(orderId);
         if (

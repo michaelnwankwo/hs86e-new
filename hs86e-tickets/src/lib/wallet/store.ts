@@ -772,13 +772,15 @@ export type EventSubmissionInput = {
   city: string | null;
   startsAt: string;   // ISO
   endsAt: string | null;
+  flyerUrl?: string | null;
+  galleryUrls?: string[];
   tickets: Array<{ name: string; priceMinor: number; quantity: number | null }>;
   feeMinor: number;
   ref: string;
 };
 
 export async function createEventSubmission(input: EventSubmissionInput) {
-  return rpc<{ ok: boolean; error?: string; submissionId?: string; ref?: string; availableMinor?: number; status?: string }>(
+  const result = await rpc<{ ok: boolean; error?: string; submissionId?: string; ref?: string; availableMinor?: number; status?: string }>(
     "hs86e_create_event_submission",
     {
       p_user_id: input.userId,
@@ -796,6 +798,25 @@ export async function createEventSubmission(input: EventSubmissionInput) {
       p_ref: input.ref,
     },
   );
+
+  // The RPC books the fee and creates the row atomically. Artwork is attached
+  // in a second step so an older database function cannot block submissions.
+  const flyerUrl = input.flyerUrl?.trim() || null;
+  const galleryUrls = input.galleryUrls ?? [];
+  if (result.ok && result.submissionId && (flyerUrl || galleryUrls.length > 0)) {
+    const db = supabaseAdmin();
+    if (db) {
+      const { error } = await db
+        .from("event_submissions")
+        .update({ flyer_url: flyerUrl, gallery_urls: galleryUrls })
+        .eq("id", result.submissionId);
+      if (error) {
+        console.error("[hs86e] could not save event artwork:", error.message);
+      }
+    }
+  }
+
+  return result;
 }
 
 export type EventSubmissionRow = {

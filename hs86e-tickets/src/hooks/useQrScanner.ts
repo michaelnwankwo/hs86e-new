@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SCAN_DEBOUNCE_MS, SCAN_FPS, SCAN_QRBOX } from "@/lib/constants";
+import { SCAN_DEBOUNCE_MS, SCAN_FPS, SCAN_QRBOX, SCAN_RESULT_MS } from "@/lib/constants";
 
 type Html5QrcodeInstance = {
   start: (
@@ -27,6 +27,10 @@ export function useQrScanner(
   const scannerRef = useRef<Html5QrcodeInstance | null>(null);
   const lastValue = useRef<string>("");
   const lastAt = useRef(0);
+  // Same-QR hold runs for the full result display window, independent of the
+  // 3-second lock that lets the next guest scan.
+  const heldValue = useRef("");
+  const heldAt = useRef(0);
   const paused = useRef(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +52,12 @@ export function useQrScanner(
     setRestartToken((token) => token + 1);
   }, []);
 
+  /** Allow the same QR again before 7 seconds after a manual result dismiss. */
+  const releaseSameQr = useCallback(() => {
+    heldValue.current = "";
+    heldAt.current = 0;
+  }, []);
+
   useEffect(() => {
     onScanRef.current = onScan;
   }, [onScan]);
@@ -58,8 +68,11 @@ export function useQrScanner(
     if (!value) return;
     const now = Date.now();
     if (value === lastValue.current && now - lastAt.current < SCAN_DEBOUNCE_MS) return;
+    if (value === heldValue.current && now - heldAt.current < SCAN_RESULT_MS) return;
     lastValue.current = value;
     lastAt.current = now;
+    heldValue.current = value;
+    heldAt.current = now;
     // Lock frame callbacks until ScannerView explicitly resumes after its
     // minimum three-second result hold. Do not auto-unpause here: a slow API
     // request must not let the same decoded frame enter validation again.
@@ -170,5 +183,5 @@ export function useQrScanner(
     paused.current = false;
   }, []);
 
-  return { ready, error, torchOn, torchAvailable, toggleTorch, pause, resume, reset };
+  return { ready, error, torchOn, torchAvailable, toggleTorch, pause, resume, reset, releaseSameQr };
 }

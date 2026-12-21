@@ -113,21 +113,34 @@ export function CreateEventScreen() {
   const [description, setDescription] = useState("");
   const [flyerUrl, setFlyerUrl] = useState<string | null>(null);
   const [galleryUrls, setGalleryUrls] = useState<string[]>([]);
-  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [uploadsInProgress, setUploadsInProgress] = useState(0);
+  const [mediaError, setMediaError] = useState("");
+  const uploadingMedia = uploadsInProgress > 0;
 
   async function uploadEventImage(file: File): Promise<string | null> {
-    setUploadingMedia(true);
+    setMediaError("");
+    setUploadsInProgress((n) => n + 1);
     try {
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/create-event/upload", { method: "POST", body: fd });
-      const data = (await res.json()) as { url?: string; error?: string };
-      if (!res.ok || !data.url) return null;
+      const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+      if (!res.ok || !data.url) {
+        setMediaError(
+          data.error === "Only image files are allowed"
+            ? "Use a JPG, PNG or WebP image."
+            : data.error === "Image must be under 5MB"
+              ? "That image is over 5MB. Choose a smaller file."
+              : "Image upload failed. Try again.",
+        );
+        return null;
+      }
       return data.url;
     } catch {
+      setMediaError("Image upload failed. Check your connection and try again.");
       return null;
     } finally {
-      setUploadingMedia(false);
+      setUploadsInProgress((n) => Math.max(0, n - 1));
     }
   }
   const [tiers, setTiers] = useState<TicketTier[]>([newTier()]);
@@ -177,7 +190,7 @@ export function CreateEventScreen() {
   }, [title, category, startAt, endAt, venueName, venueAddress, city, description, tiers]);
 
   const step1Valid = title.trim().length >= 3 && startAt.trim() !== "" && (!endAt || new Date(endAt) > new Date(startAt));
-  const step2Valid = description.trim().length >= 20;
+  const step2Valid = description.trim().length >= 20 && !uploadingMedia;
   const step3Valid = tiers.length >= 1 && tiers.every((t) => t.name.trim().length >= 2);
   const canContinue = step === 1 ? step1Valid : step === 2 ? step2Valid : step === 3 ? step3Valid : true;
 
@@ -257,7 +270,7 @@ export function CreateEventScreen() {
           <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Link href="/events" className="min-h-12 rounded-xl border border-gold/30 px-3 py-3 text-sm font-semibold text-gold transition-colors hover:bg-gold/10">Browse events</Link>
             <Link href="/wallet" className="min-h-12 rounded-xl border border-gold/30 px-3 py-3 text-sm font-semibold text-gold transition-colors hover:bg-gold/10">View wallet</Link>
-            <button type="button" onClick={() => { setResult(null); setStep(1); setTitle(""); setDescription(""); setVenueName(""); setVenueAddress(""); setCity(""); setStartAt(""); setEndAt(""); setTiers([newTier()]); }} className="min-h-12 rounded-xl bg-gold px-3 py-3 text-sm font-semibold text-[#111111]">Create another</button>
+            <button type="button" onClick={() => { setResult(null); setStep(1); setTitle(""); setDescription(""); setVenueName(""); setVenueAddress(""); setCity(""); setStartAt(""); setEndAt(""); setFlyerUrl(null); setGalleryUrls([]); setMediaError(""); setTiers([newTier()]); }} className="min-h-12 rounded-xl bg-gold px-3 py-3 text-sm font-semibold text-[#111111]">Create another</button>
           </div>
         </div>
         {cfg && <div className="mt-6"><MySubmissions items={cfg.submissions} /></div>}
@@ -342,6 +355,7 @@ export function CreateEventScreen() {
                     disabled={uploadingMedia}
                     onChange={(e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = "";
                       if (file) void uploadEventImage(file).then((u) => { if (u) setFlyerUrl(u); });
                     }}
                     className="mt-2 block w-full text-xs text-ink-muted file:mr-3 file:rounded-lg file:border-0 file:bg-gold file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-surface"
@@ -361,6 +375,7 @@ export function CreateEventScreen() {
                     disabled={uploadingMedia || galleryUrls.length >= 4}
                     onChange={(e) => {
                       const files = Array.from(e.target.files ?? []).slice(0, 4 - galleryUrls.length);
+                      e.target.value = "";
                       void Promise.all(files.map((f) => uploadEventImage(f))).then((urls) => {
                         const valid = urls.filter((u): u is string => Boolean(u));
                         if (valid.length) setGalleryUrls((prev) => [...prev, ...valid].slice(0, 4));
@@ -385,6 +400,12 @@ export function CreateEventScreen() {
                     </div>
                   )}
                 </div>
+                {uploadingMedia ? (
+                  <p role="status" className="text-xs text-gold">Uploading image…</p>
+                ) : null}
+                {mediaError ? (
+                  <p role="alert" className="text-xs text-danger-bright">{mediaError}</p>
+                ) : null}
               </div>
               <div>
                 <label className={labelCls} htmlFor="ev-description"><AlignLeft className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden />What should guests expect? *</label>
@@ -478,7 +499,7 @@ export function CreateEventScreen() {
                 Continue <ArrowRight className="h-4 w-4" aria-hidden />
               </button>
             ) : (
-              <button type="button" disabled={submitting || frozen || insufficient !== null} onClick={() => void submit()}
+              <button type="button" disabled={submitting || frozen || insufficient !== null || uploadingMedia} onClick={() => void submit()}
                 className="flex min-h-12 items-center gap-2 rounded-xl bg-gold px-5 text-sm font-semibold text-[#111111] transition-opacity disabled:opacity-40">
                 {submitting ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Submittingâ€¦</> : <>Pay {cfg ? formatMoney(feeMinor / 100, "NGN") : ""} &amp; submit</>}
               </button>

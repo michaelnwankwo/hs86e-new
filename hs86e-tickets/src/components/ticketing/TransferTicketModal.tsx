@@ -91,7 +91,7 @@ export function TransferTicketModal({
   async function copyClaim(url: string) {
     if (await copyText(url)) {
       setLinkCopied(true);
-      toast("Pass link copied!");
+      toast("Pass link copied!", { tone: "success" });
       window.setTimeout(() => setLinkCopied(false), 1600);
     }
   }

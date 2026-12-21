@@ -10,7 +10,7 @@ import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useQrScanner } from "@/hooks/useQrScanner";
 import { useScanQueue } from "@/hooks/useScanQueue";
 import { useScanSounds } from "@/hooks/useScanSounds";
-import { SCAN_DEBOUNCE_MS, SCAN_FLASH_MS, SCAN_LOCAL_SET_KEY, TRANSFER_VOID_MESSAGE, TRANSFER_VOID_STATUS } from "@/lib/constants";
+import { SCAN_DEBOUNCE_MS, SCAN_FLASH_MS, SCAN_LOCAL_SET_KEY, SCAN_RESULT_MS, TRANSFER_VOID_MESSAGE, TRANSFER_VOID_STATUS } from "@/lib/constants";
 import { decodeTicketPayload, parseTicketPayload } from "@/lib/ticket-payload";
 import { getOrCreateDeviceId, safeJson } from "@/lib/utils";
 import type { EventProduct, ScanValidateResponse, ScanVerdict } from "@/lib/types";
@@ -373,7 +373,7 @@ export function ScannerView({ events }: { events: EventProduct[] }) {
         }, remainingLockMs);
         window.setTimeout(() => {
           if (scanSequenceRef.current === scanSequence) setResult(null);
-        }, SCAN_DEBOUNCE_MS);
+        }, SCAN_RESULT_MS);
       }
     },
     [applyFeedback, processScan],
@@ -382,6 +382,13 @@ export function ScannerView({ events }: { events: EventProduct[] }) {
   const scanner = useQrScanner(CAMERA_ID, handleScan, Boolean(eventId));
   resetRef.current = scanner.reset;
   cameraControlsRef.current = { pause: scanner.pause, resume: scanner.resume };
+  const releaseSameQr = scanner.releaseSameQr;
+
+  const dismissResult = useCallback(() => {
+    releaseSameQr();
+    setResult(null);
+    setFlash(null);
+  }, [releaseSameQr]);
 
   async function logout() {
     await fetch("/api/scan/auth", { method: "DELETE" });
@@ -456,7 +463,7 @@ export function ScannerView({ events }: { events: EventProduct[] }) {
 
       {result ? (
         <div className="mt-4">
-          <AttendeeResultCard result={result} />
+          <AttendeeResultCard result={result} onDismiss={dismissResult} />
         </div>
       ) : (
         <p className="mt-4 text-center text-sm text-ink-muted">

@@ -3,6 +3,7 @@ import { CalendarDays, MapPin } from "lucide-react";
 import { BuyTicketForm } from "@/components/ticketing/BuyTicketForm";
 import { ProductGallery } from "@/components/ticketing/ProductGallery";
 import { getEvent } from "@/services/catalog";
+import { LOGO_PATH } from "@/lib/constants";
 import { formatWhen } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +23,12 @@ export default async function EventPage({ params }: { params: Promise<{ slug: st
   if (!event) notFound();
 
   const venueLine = [event.venue.name, event.venue.address, event.venue.city].filter(Boolean).join(" · ");
+  const eventImages =
+    event.gallery.length > 0
+      ? event.gallery
+      : event.image && event.image !== LOGO_PATH
+        ? [event.image]
+        : [];
 
   return (
     <article className="mx-auto w-full max-w-3xl pb-2">
@@ -50,7 +57,7 @@ export default async function EventPage({ params }: { params: Promise<{ slug: st
         ) : null}
       </dl>
 
-      <ProductGallery images={event.gallery ?? []} />
+      <ProductGallery images={eventImages} />
 
       <div className="mt-5 sm:mt-6">
         <BuyTicketForm event={event} />

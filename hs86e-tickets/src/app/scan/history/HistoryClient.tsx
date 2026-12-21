@@ -23,12 +23,12 @@ export function HistoryClient() {
     try {
       const outcome = await flushOfflineQueue();
       if (outcome.failed > 0) {
-        toast(`Sync failed for ${outcome.failed} items. Retrying when online...`);
+        toast(`Sync failed for ${outcome.failed} items. Retrying when online...`, { tone: "error" });
       } else if (outcome.synced > 0) {
-        toast(`Synced ${outcome.synced} queued scan${outcome.synced === 1 ? "" : "s"}.`);
+        toast(`Synced ${outcome.synced} queued scan${outcome.synced === 1 ? "" : "s"}.`, { tone: "success" });
       }
     } catch {
-      toast(`Sync failed for ${pendingCount} items. Retrying when online...`);
+      toast(`Sync failed for ${pendingCount} items. Retrying when online...`, { tone: "error" });
     }
   }
 
@@ -43,10 +43,11 @@ export function HistoryClient() {
 
     const result = purgePending();
     if (!result.saved) {
-      toast("Could not save the local queue change. No pending scans were cleared.");
+      toast("Could not save the local queue change. No pending scans were cleared.", { tone: "error" });
     } else if (result.removed > 0) {
       toast(
         `Removed ${result.removed} pending scan${result.removed === 1 ? "" : "s"} from this device only. WordPress was not changed.`,
+        { tone: "success" },
       );
     }
   }

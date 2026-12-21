@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ShieldCheck, X } from "lucide-react";
 import { formatMoney } from "@/lib/utils";
@@ -8,6 +9,18 @@ import { depositsPausedUI } from "@/lib/deposit-ui";
 import { BankSelect, type BankOption } from "@/components/wallet/BankSelect";
 
 export const QUICK_AMOUNTS = [100_000, 500_000, 1_000_000, 2_500_000]; // kobo
+
+const KYC_WITHDRAWAL_MESSAGES: Record<string, string> = {
+  kyc_required: "Verify your ID before you withdraw. Go to Account, then tap Verify ID.",
+  kyc_pending: "Your ID is being checked. You can withdraw after it is approved.",
+  kyc_rejected: "Your ID check needs another look. Go to Account, then tap Try again.",
+};
+
+function kycWithdrawalMessage(error: unknown): string | null {
+  return typeof error === "string" && KYC_WITHDRAWAL_MESSAGES[error]
+    ? KYC_WITHDRAWAL_MESSAGES[error]
+    : null;
+}
 
 /** Client-side preview only — the server computes and books the real fee. */
 export function withdrawalFeePreview(amountMinor: number): number {
@@ -163,6 +176,7 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
   const [accountName, setAccountName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [kycBlocked, setKycBlocked] = useState(false);
   // Set only from a confirmed server reply (or a timed-out confirm). Drives the
   // receipt screen, so the modal never sits on "Confirming…" without a result.
   const [receipt, setReceipt] = useState<{ ref: string; amountMinor: number; status: string } | null>(null);
@@ -208,6 +222,7 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
   async function requestChallenge(nextChannel?: "email" | "sms" | "totp") {
     setBusy(true);
     setError("");
+    setKycBlocked(false);
     try {
       const res = await fetch("/api/wallet/withdraw", {
         method: "POST",
@@ -225,14 +240,10 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
         setResendCooldown(60);
         return;
       }
-      if (res.status === 403 && (b.error === "kyc_required" || b.error === "kyc_rejected")) {
-        setError(
-          b.error === "kyc_rejected"
-            ? "Your ID verification was rejected. Contact support before withdrawing."
-            : "Verify your ID first. Open your account, choose “Verify ID” on the Identity section, then try again.",
-        );
-      } else if (res.status === 409 && b.error === "kyc_pending") {
-        setError("Your ID verification is still under review. Try again shortly.");
+      const kycCopy = kycWithdrawalMessage(b.error);
+      if (kycCopy) {
+        setKycBlocked(true);
+        setError(kycCopy);
       } else if (b.error === "invalid_bank_code" || b.error === "unknown_bank_code") {
         setError(
           typeof b.message === "string" && b.message
@@ -265,6 +276,7 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
     if (!/^\d{6}$/.test(code) || busy) return;
     setBusy(true);
     setError("");
+    setKycBlocked(false);
     // The server reserves funds before it replies. If the reply is lost (slow
     // function, dropped connection) the button used to wait forever; a timed
     // request plus the finally block below always ends the "Confirming…" state.
@@ -294,6 +306,12 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
         setError(
           "The server did not finish the request. It may already be in your history. Check your wallet history before you try again; the code can only be used once.",
         );
+        return;
+      }
+      const kycCopy = kycWithdrawalMessage(b.error);
+      if (kycCopy) {
+        setKycBlocked(true);
+        setError(kycCopy);
         return;
       }
       // The bank + account pair failed Flutterwave's resolve check. The server
@@ -435,6 +453,14 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
             </p>
           )}
           {error && <p role="alert" className="mt-3 text-sm text-danger-bright">{error}</p>}
+          {kycBlocked && (
+            <Link
+              href="/account"
+              className="mt-2 inline-flex min-h-10 items-center text-xs font-semibold text-gold underline underline-offset-2 hover:text-gold-champagne"
+            >
+              Open Account
+            </Link>
+          )}
           <button
             type="button"
             disabled={!valid || busy}
@@ -465,6 +491,14 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
             className="mt-2 min-h-12 w-full rounded-xl border border-gold/25 bg-[#0b0b0b] px-4 text-center font-mono text-2xl tracking-[0.4em] text-ink outline-none focus:border-gold/60"
           />
           {error && <p role="alert" className="mt-3 text-sm text-danger-bright">{error}</p>}
+          {kycBlocked && (
+            <Link
+              href="/account"
+              className="mt-2 inline-flex min-h-10 items-center text-xs font-semibold text-gold underline underline-offset-2 hover:text-gold-champagne"
+            >
+              Open Account
+            </Link>
+          )}
           <button
             type="button"
             disabled={!/^\d{6}$/.test(code) || busy}
@@ -518,6 +552,7 @@ export function WithdrawModal({ onClose, onSuccess }: { onClose: () => void; onS
                 setCode("");
                 setChallengeId("");
                 setError("");
+                setKycBlocked(false);
                 setSwitcherOpen(false);
               }}
               className="text-xs text-ink-muted underline"

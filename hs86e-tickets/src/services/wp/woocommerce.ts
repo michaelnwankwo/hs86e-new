@@ -304,6 +304,44 @@ export interface WcOrderSummary {
   meta_data?: { key: string; value: unknown }[];
 }
 
+const ORDER_PAGE_SIZE = 50;
+const ORDER_MAX_PAGES = 10;
+
+/**
+ * Read every page of a WooCommerce order query (up to 500 orders), so older
+ * tickets are not hidden behind the newest page. A later-page failure returns
+ * the rows already loaded instead of discarding the whole history.
+ */
+async function fetchAllOrders(
+  baseParams: Record<string, unknown>,
+  perPage = ORDER_PAGE_SIZE,
+  maxPages = ORDER_MAX_PAGES,
+): Promise<WcOrderSummary[]> {
+  const wc = wcClient();
+  const pageSize = Math.max(1, Math.min(perPage, 50));
+  const rows: WcOrderSummary[] = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    let data: unknown;
+    try {
+      const res = await wc.get<WcOrderSummary[]>("/orders", {
+        params: { ...baseParams, per_page: pageSize, page },
+      });
+      data = res.data;
+    } catch (error) {
+      if (page === 1) throw error;
+      console.error(
+        `[hs86e] WooCommerce order page ${page} failed; keeping ${rows.length} loaded orders:`,
+        error,
+      );
+      break;
+    }
+    const batch = Array.isArray(data) ? (data as WcOrderSummary[]) : [];
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return rows;
+}
+
 /**
  * Orders belonging to an authenticated WordPress/WooCommerce customer ID.
  * Used by the signed-in account dashboard — never accepts an email address,
@@ -311,19 +349,14 @@ export interface WcOrderSummary {
  */
 export async function listOrdersForCustomer(
   customerId: number,
-  perPage = 20,
+  perPage = ORDER_PAGE_SIZE,
+  maxPages = ORDER_MAX_PAGES,
 ): Promise<WcOrderSummary[]> {
-  const wc = wcClient();
-  const { data } = await wc.get("/orders", {
-    params: {
-      customer: customerId,
-      status: "any",
-      per_page: Math.max(1, Math.min(perPage, 50)),
-      orderby: "date",
-      order: "desc",
-    },
-  });
-  return Array.isArray(data) ? (data as WcOrderSummary[]) : [];
+  return fetchAllOrders(
+    { customer: customerId, status: "any", orderby: "date", order: "desc" },
+    perPage,
+    maxPages,
+  );
 }
 
 /**
@@ -332,21 +365,16 @@ export async function listOrdersForCustomer(
  */
 export async function listOrdersForBillingEmail(
   email: string,
-  perPage = 25,
+  perPage = ORDER_PAGE_SIZE,
+  maxPages = ORDER_MAX_PAGES,
 ): Promise<WcOrderSummary[]> {
   const needle = email.trim().toLowerCase();
   if (!needle) return [];
-  const wc = wcClient();
-  const { data } = await wc.get("/orders", {
-    params: {
-      search: needle,
-      status: "any",
-      per_page: Math.max(1, Math.min(perPage, 50)),
-      orderby: "date",
-      order: "desc",
-    },
-  });
-  const rows = Array.isArray(data) ? (data as WcOrderSummary[]) : [];
+  const rows = await fetchAllOrders(
+    { search: needle, status: "any", orderby: "date", order: "desc" },
+    perPage,
+    maxPages,
+  );
   return rows.filter(
     (order) => String(order.billing?.email || "").trim().toLowerCase() === needle,
   );

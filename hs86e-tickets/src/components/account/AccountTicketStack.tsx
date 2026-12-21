@@ -81,7 +81,7 @@ function AccountTicketCard({
     event?.stopPropagation();
     if (await copyText(ticket.ticketId)) {
       setCopied(true);
-      toast("Ticket ID copied!");
+      toast("Ticket ID copied!", { tone: "success" });
       window.setTimeout(() => setCopied(false), 1600);
     }
   }
@@ -99,7 +99,7 @@ function AccountTicketCard({
         if (err instanceof DOMException && err.name === "AbortError") return;
       }
     }
-    if (await copyText(url)) toast("Pass link copied!");
+    if (await copyText(url)) toast("Pass link copied!", { tone: "success" });
   }
 
   return (
@@ -261,7 +261,7 @@ function AccountTicketCard({
             qrPayload: undefined,
             qrToken: undefined,
           });
-          toast(`Transferred to ${result.toEmail}`);
+          toast(`Transferred to ${result.toEmail}`, { tone: "success" });
         }}
       />
     </article>

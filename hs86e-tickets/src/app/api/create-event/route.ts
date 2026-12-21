@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { walletEnabled, walletFrozen, createPublishFeeMinor } from "@/lib/env";
+import { walletEnabled, walletFrozen, createPublishFeeMinor, getEnvSafe } from "@/lib/env";
 import { requireAccountSession, sessionUserId } from "@/lib/account-session";
 import { rateLimit } from "@/lib/rate-limit";
 import { mintWalletRef } from "@/lib/wallet/idempotency";
@@ -13,6 +13,21 @@ const TicketSchema = z.object({
   priceMinor: z.number().int().min(0).max(500_000_000),
   quantity: z.number().int().min(1).max(1_000_000).nullable(),
 });
+
+function isOwnEventMediaUrl(url: string, userId: number, supabaseUrl: string | undefined): boolean {
+  if (!supabaseUrl) return false;
+  try {
+    const parsed = new URL(url);
+    const base = new URL(supabaseUrl);
+    if (parsed.origin !== base.origin) return false;
+    const prefix = `/storage/v1/object/public/event-media/${userId}/`;
+    if (!parsed.pathname.startsWith(prefix)) return false;
+    const rest = parsed.pathname.slice(prefix.length);
+    return rest.length > 0 && !rest.includes("/") && !rest.includes("..");
+  } catch {
+    return false;
+  }
+}
 
 const BodySchema = z.object({
   title: z.string().trim().min(3, "Title must be at least 3 characters").max(140),
@@ -74,6 +89,18 @@ export async function POST(request: Request) {
     );
   }
   const data = parsed.data;
+  const flyerUrl = data.flyerUrl?.trim() || null;
+  const galleryUrls = [...new Set((data.galleryUrls ?? []).map((u) => u.trim()).filter(Boolean))].slice(0, 4);
+  const mediaUrls = [...(flyerUrl ? [flyerUrl] : []), ...galleryUrls];
+  if (mediaUrls.length > 0) {
+    const supabaseUrl = getEnvSafe().SUPABASE_URL;
+    if (mediaUrls.some((url) => !isOwnEventMediaUrl(url, id, supabaseUrl))) {
+      return NextResponse.json(
+        { error: "That image could not be verified. Upload it again and retry." },
+        { status: 400 },
+      );
+    }
+  }
   const startsAt = new Date(data.startsAt);
   if (Number.isNaN(startsAt.getTime()) || startsAt.getTime() <= Date.now() + 5 * 60 * 1000) {
     return NextResponse.json({ error: "Start time must be in the future" }, { status: 400 });
@@ -99,6 +126,8 @@ export async function POST(request: Request) {
       city: data.city ?? null,
       startsAt: startsAt.toISOString(),
       endsAt: endsAt ? endsAt.toISOString() : null,
+      flyerUrl,
+      galleryUrls,
       tickets: data.tickets,
       feeMinor,
       ref,

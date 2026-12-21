@@ -173,21 +173,31 @@ export async function getIssuedTicketsForEvent(eventId: string): Promise<IssuedT
   return (data ?? []).map((row) => fromRow(row as Row));
 }
 
-/** All passes held by an email — the account wallet view. */
+/** All passes held by, assigned to, or bought by an email — the account wallet view. */
 export async function getIssuedTicketsForEmail(email: string): Promise<IssuedTicket[]> {
   const client = db();
   if (!client) return [];
   const normalised = email.trim().toLowerCase();
   if (!normalised) return [];
-  const { data, error } = await client
-    .from("issued_tickets")
-    .select("*")
-    .or(`assigned_email.eq.${normalised},attendee_email.eq.${normalised}`);
-  if (error) {
-    warnOnce("select issued_tickets by email", error);
-    return [];
+  // Three separate eq filters avoid PostgREST `or` parsing issues with plus
+  // addresses. Purchaser lookup keeps a buyer's older/transferred passes in
+  // their account after a cold start; the payload carries the original email.
+  const [assigned, attendee, purchased] = await Promise.all([
+    client.from("issued_tickets").select("*").eq("assigned_email", normalised),
+    client.from("issued_tickets").select("*").eq("attendee_email", normalised),
+    client.from("issued_tickets").select("*").eq("payload->>purchaserEmail", normalised),
+  ]);
+  const firstError = assigned.error ?? attendee.error ?? purchased.error;
+  if (firstError) warnOnce("select issued_tickets by email", firstError);
+  const found = new Map<string, IssuedTicket>();
+  for (const result of [assigned, attendee, purchased]) {
+    if (result.error || !Array.isArray(result.data)) continue;
+    for (const row of result.data as Row[]) {
+      if (!row?.ticket_id) continue;
+      found.set(row.ticket_id, fromRow(row));
+    }
   }
-  return (data ?? []).map((row) => fromRow(row as Row));
+  return [...found.values()];
 }
 
 // ---------------------------------------------------------------------------

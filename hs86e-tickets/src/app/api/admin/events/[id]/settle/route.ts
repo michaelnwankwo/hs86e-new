@@ -38,7 +38,7 @@ export async function POST(
 
   const { data: ev, error: fetchErr } = await db
     .from("event_submissions")
-    .select("id, title, description, flyer_url, tickets, wp_product_id")
+    .select("id, title, description, flyer_url, gallery_urls, tickets, wp_product_id")
     .eq("id", id)
     .maybeSingle();
 
@@ -79,7 +79,11 @@ export async function POST(
       short_description: String(ev.description ?? "").slice(0, 160),
       virtual: true,
     };
-    if (ev.flyer_url) payload.images = [{ src: ev.flyer_url }];
+    const gallery = Array.isArray(ev.gallery_urls)
+      ? (ev.gallery_urls as unknown[]).filter((url): url is string => typeof url === "string" && Boolean(url))
+      : [];
+    const images = [...new Set([ev.flyer_url, ...gallery].filter((url): url is string => Boolean(url)))];
+    if (images.length > 0) payload.images = images.map((src) => ({ src }));
 
     const wpRes = await fetch(`${baseUrl}/wp-json/wc/v3/products`, {
       method: "POST",

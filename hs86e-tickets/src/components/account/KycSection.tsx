@@ -464,7 +464,7 @@ export function KycSection() {
     state.kycStatus === "verified"
       ? "Your ID is verified."
       : state.kycStatus === "pending"
-        ? "Verification submitted. We will update your status when it is reviewed."
+        ? "ID sent. We will update your status after review."
         : "Saved. Your security settings are up to date.";
 
   return (
@@ -478,8 +478,7 @@ export function KycSection() {
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-lg text-ink">Identity &amp; two-factor</h2>
             <p className="mt-1 text-sm leading-relaxed text-ink-muted">
-              A verified ID and 2FA protect every withdrawal. You can verify with an email code
-              right away — no QR code needed.
+              Verify your ID once to unlock withdrawals. Add 2FA to protect every payout.
             </p>
           </div>
         </div>
@@ -525,14 +524,18 @@ export function KycSection() {
             </dl>
 
             {state.kycStatus === "rejected" && (
-              <p
+              <div
                 role="alert"
                 className="rounded-xl border border-danger-bright/40 bg-danger/10 px-4 py-3 text-sm text-danger-bright"
               >
-                {state.kycRejectionReason
-                  ? `Your ID verification needs attention: ${state.kycRejectionReason}`
-                  : "Your ID verification needs attention. Submit it again, or contact support with your reference."}
-              </p>
+                <p>Your ID was not approved. Tap “Try again” to send a new photo or your NIN/BVN.</p>
+                {state.kycRejectionReason ? (
+                  <details className="mt-2 text-xs text-ink-muted">
+                    <summary className="cursor-pointer font-semibold text-gold">Reviewer note</summary>
+                    <p className="mt-1 break-words">{state.kycRejectionReason}</p>
+                  </details>
+                ) : null}
+              </div>
             )}
 
             {/* Manage 2FA — the single entry point for every 2FA control */}
@@ -558,9 +561,9 @@ export function KycSection() {
                 </p>
                 <p className="mt-2 text-sm leading-relaxed text-ink">
                   {state.kycStatus === "pending"
-                    ? "Your ID is with our team. Withdrawals unlock the moment it clears."
+                    ? "Your ID is being checked. Withdrawals unlock after approval."
                     : state.kycStatus === "rejected"
-                      ? "Your last submission needs another look. You can resubmit below."
+                      ? "Your ID was not approved. Tap Try again to submit a new photo or number."
                       : "Verify your ID to unlock withdrawals."}
                 </p>
 
@@ -653,7 +656,7 @@ export function KycSection() {
         doneMessage={
           state.kycStatus === "verified"
             ? "Your ID is verified — withdrawals are unlocked."
-            : "Submitted. Our team reviews ID checks within one working day."
+            : "ID sent. We usually review checks within one working day."
         }
         onSubmit={() => void submitId()}
       />

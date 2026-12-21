@@ -8,6 +8,7 @@ async function publishToWordPress(ev: {
   title: string;
   description: string;
   flyer_url?: string | null;
+  gallery_urls?: string[] | null;
   tickets?: Array<{ name?: string; priceMinor?: number }>;
 }) {
   const baseUrl = process.env.WP_BASE_URL?.replace(/\/$/, "");
@@ -28,8 +29,12 @@ async function publishToWordPress(ev: {
     short_description: ev.description.slice(0, 160),
     virtual: true,
   };
-  if (ev.flyer_url) {
-    payload.images = [{ src: ev.flyer_url }];
+  const gallery = Array.isArray(ev.gallery_urls)
+    ? ev.gallery_urls.filter((url): url is string => typeof url === "string" && Boolean(url))
+    : [];
+  const images = [...new Set([ev.flyer_url, ...gallery].filter((url): url is string => Boolean(url)))];
+  if (images.length > 0) {
+    payload.images = images.map((src) => ({ src }));
   }
 
   const res = await fetch(`${baseUrl}/wp-json/wc/v3/products`, {
@@ -56,7 +61,7 @@ export async function POST() {
   const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   const { data: due, error } = await db
     .from("event_submissions")
-    .select("id, title, description, flyer_url, tickets, status, wp_product_id")
+    .select("id, title, description, flyer_url, gallery_urls, tickets, status, wp_product_id")
     .in("status", ["submitted", "pending"])
     .lte("created_at", cutoff)
     .is("wp_product_id", null)

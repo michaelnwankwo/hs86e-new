@@ -15,13 +15,14 @@ import type { IssuedTicket } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
+export const maxDuration = 60;
 
 /**
  * Tickets for the *signed-in* account only.
- *  1. WooCommerce orders with `customer` = authenticated WP user ID.
- *  2. WooCommerce orders with `billing.email` = the session's own verified
- *     email (guest checkout, Customer: Guest). Hard-filtered server-side.
- *  3. Local issued-ticket ledger, matched against the session identity.
+ *  1. Supabase durable ledger (survives serverless cold starts).
+ *  2. Local issued-ticket ledger, matched against the session identity.
+ *  3. WooCommerce orders with `customer` = authenticated WP user ID.
+ *  4. WooCommerce orders with `billing.email` = the session's own email.
  */
 export async function GET() {
   const jar = await cookies();
@@ -61,50 +62,21 @@ export async function GET() {
 
   const found = new Map<string, IssuedTicket>();
   const orderIds = new Set<number>();
+  const durableIds = new Set<string>();
 
-  async function collectFromOrders(orders: WcOrderSummary[]) {
-    for (const order of orders) {
-      const status = String(order.status || "").toLowerCase();
-      if (status !== "completed" && status !== "processing") continue;
-      const id = Number(order.id);
-      if (!Number.isSafeInteger(id) || id <= 0) continue;
-      if (orderIds.has(id)) continue;
-      orderIds.add(id);
-      try {
-        for (const ticket of await ensureIssuedTickets(id)) {
-          if (ticket.ticketId) found.set(ticket.ticketId, ticket);
-        }
-      } catch (err) {
-        console.error(`[hs86e] /api/account/tickets: issuing for order ${id} failed:`, err);
-      }
-    }
-  }
-
-  if (hasWooCommerce()) {
-    if (Number.isSafeInteger(userId) && userId > 0) {
-      try {
-        await collectFromOrders(await listOrdersForCustomer(userId, 25));
-      } catch (err) {
-        console.error("[hs86e] /api/account/tickets: WooCommerce customer lookup failed:", err);
-      }
-    }
-    // Guest-checkout orders with the session's own billing email.
-    // INTERIM: soft identity link; emails are not verified today. Set TICKET_GUEST_EMAIL_MATCH=false
-    // to disable until the WP plugin verifies ownership or a signed claim-flow ships.
-    if (guestEmailMatchEnabled()) {
-      try {
-        await collectFromOrders(await listOrdersForBillingEmail(viewerEmail, 25));
-      } catch (err) {
-        console.error("[hs86e] /api/account/tickets: WooCommerce billing-email lookup failed:", err);
-      }
-    }
+  function addTicket(ticket: IssuedTicket | null | undefined) {
+    if (!ticket?.ticketId) return;
+    if (!found.has(ticket.ticketId)) found.set(ticket.ticketId, ticket);
   }
 
   // Durable rows first: on Netlify the local ledger is per-instance, so a cold
   // start would otherwise show an empty wallet for passes bought minutes ago.
   for (const ticket of await getIssuedTicketsForEmail(viewerEmail).catch(() => [])) {
     if (!ticket.ticketId) continue;
-    if (!found.has(ticket.ticketId)) found.set(ticket.ticketId, ticket);
+    durableIds.add(ticket.ticketId);
+    addTicket(ticket);
+    const ticketOrderId = Number(ticket.orderId);
+    if (Number.isSafeInteger(ticketOrderId) && ticketOrderId > 0) orderIds.add(ticketOrderId);
   }
 
   for (const ticket of allLedgerTickets()) {
@@ -112,10 +84,58 @@ export async function GET() {
     const purchaser = String(ticket.purchaserEmail || ticket.attendeeEmail || "").trim().toLowerCase();
     const assigned = String(ticket.assignedEmail || ticket.attendeeEmail || "").trim().toLowerCase();
     const ownOrder = orderIds.has(Number(ticket.orderId));
-    const emailMatchOk = true;
-    if (ownOrder || (emailMatchOk && (purchaser === viewerEmail || assigned === viewerEmail))) {
-      if (!found.has(ticket.ticketId)) found.set(ticket.ticketId, ticket);
+    if (ownOrder || purchaser === viewerEmail || assigned === viewerEmail) {
+      addTicket(ticket);
     }
+  }
+
+  if (hasWooCommerce()) {
+    const lookups: Array<{ label: string; run: () => Promise<WcOrderSummary[]> }> = [];
+    if (Number.isSafeInteger(userId) && userId > 0) {
+      lookups.push({ label: "customer", run: () => listOrdersForCustomer(userId) });
+    }
+    // Guest-checkout orders with the session's own billing email.
+    // INTERIM: soft identity link; emails are not verified today. Set TICKET_GUEST_EMAIL_MATCH=false
+    // to disable until the WP plugin verifies ownership or a signed claim-flow ships.
+    if (guestEmailMatchEnabled()) {
+      lookups.push({ label: "billing-email", run: () => listOrdersForBillingEmail(viewerEmail) });
+    }
+
+    const results = await Promise.allSettled(lookups.map((lookup) => lookup.run()));
+    const ordersById = new Map<number, WcOrderSummary>();
+    results.forEach((result, index) => {
+      const label = lookups[index]?.label ?? "order";
+      if (result.status === "rejected") {
+        console.error(`[hs86e] /api/account/tickets: WooCommerce ${label} lookup failed:`, result.reason);
+        return;
+      }
+      for (const order of result.value) {
+        const status = String(order.status || "").toLowerCase();
+        if (status !== "completed" && status !== "processing") continue;
+        const id = Number(order.id);
+        if (!Number.isSafeInteger(id) || id <= 0) continue;
+        if (!ordersById.has(id)) ordersById.set(id, order);
+      }
+    });
+
+    // Only re-issue orders that the durable ledger has not already covered.
+    const pendingOrders = [...ordersById.values()].filter((order) => !orderIds.has(Number(order.id)));
+    let cursor = 0;
+    const workerCount = Math.min(4, pendingOrders.length);
+    async function worker() {
+      while (cursor < pendingOrders.length) {
+        const order = pendingOrders[cursor++];
+        const id = Number(order.id);
+        if (orderIds.has(id)) continue;
+        orderIds.add(id);
+        try {
+          for (const ticket of await ensureIssuedTickets(id, order)) addTicket(ticket);
+        } catch (err) {
+          console.error(`[hs86e] /api/account/tickets: issuing for order ${id} failed:`, err);
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
   }
 
   const tickets = [...found.values()].sort((a, b) => {
@@ -125,8 +145,9 @@ export async function GET() {
   });
   if (tickets.length > 0) {
     upsertIssuedTickets(tickets);
-    // Backfill the durable mirror for passes discovered via WooCommerce.
-    void persistIssuedTickets(tickets).catch(() => false);
+    // Backfill passes discovered from WooCommerce or the local ledger.
+    const backfill = tickets.filter((ticket) => !durableIds.has(ticket.ticketId));
+    if (backfill.length > 0) await persistIssuedTickets(backfill).catch(() => false);
   }
 
   const presented = presentForViewer(tickets, viewerEmail);

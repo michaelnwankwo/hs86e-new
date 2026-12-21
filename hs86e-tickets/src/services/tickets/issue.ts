@@ -4,7 +4,7 @@ import { mintTicketId } from "@/lib/ticket-id";
 import { mintQrNonce, signTicketPayload } from "@/lib/ticket-token";
 import type { IssuedTicket } from "@/lib/types";
 import { fetchTicketsForOrder } from "@/services/wp/fooevents";
-import { addOrderMeta, getOrder } from "@/services/wp/woocommerce";
+import { addOrderMeta, getOrder, type WcOrderSummary } from "@/services/wp/woocommerce";
 import { ticketsForOrder, upsertIssuedTickets } from "./ledger";
 import { getIssuedTicketsForOrder, persistIssuedTickets } from "./durable-store";
 
@@ -85,9 +85,17 @@ export function mintPassBatch(input: {
   );
 }
 
-export async function ensureIssuedTickets(orderId: number): Promise<IssuedTicket[]> {
+export async function ensureIssuedTickets(
+  orderId: number,
+  knownOrder?: WcOrderSummary,
+): Promise<IssuedTicket[]> {
   if (hasWooCommerce()) {
-    const order = await getOrder(orderId);
+    // Account history already fetched the order summary. Reuse it to avoid a
+    // second WooCommerce round-trip when the summary has the fields we need.
+    const order =
+      knownOrder && knownOrder.order_key && Array.isArray(knownOrder.line_items)
+        ? knownOrder
+        : await getOrder(orderId);
     const qty = Math.max(
       1,
       (order.line_items ?? []).reduce((sum, item) => sum + Number(item.quantity || 1), 0),
@@ -99,11 +107,10 @@ export async function ensureIssuedTickets(orderId: number): Promise<IssuedTicket
 
     // Durable row first: on Netlify the local ledger is per-instance, so after
     // a cold start this is the only place the existing passes still exist.
+    const metaTickets = parseStored(order.meta_data?.find((m) => m.key === META_KEY)?.value);
     let tickets = await getIssuedTicketsForOrder(orderId).catch(() => []);
     if (tickets.length === 0) tickets = ticketsForOrder(orderId);
-    if (tickets.length === 0) {
-      tickets = parseStored(order.meta_data?.find((m) => m.key === META_KEY)?.value);
-    }
+    if (tickets.length === 0) tickets = metaTickets;
 
     if (tickets.length < qty && hasFooEventsAuth()) {
       try {
@@ -118,7 +125,7 @@ export async function ensureIssuedTickets(orderId: number): Promise<IssuedTicket
       tickets = mintPassBatch({
         quantity: qty,
         orderId,
-        orderKey: order.order_key,
+        orderKey: order.order_key ?? "",
         name,
         email,
         phone: order.billing?.phone || "",
@@ -137,9 +144,15 @@ export async function ensureIssuedTickets(orderId: number): Promise<IssuedTicket
       assignedEmail: ticket.assignedEmail || ticket.attendeeEmail || email,
     }));
     upsertIssuedTickets(unique);
-    // Durable mirror — best-effort; local dev and a Supabase outage still work.
-    await persistIssuedTickets(unique).catch(() => false);
-    await addOrderMeta(orderId, META_KEY, JSON.stringify(unique)).catch(() => undefined);
+    // Durable mirror is authoritative. Only fall back to the WooCommerce order
+    // meta backup when Supabase did not accept the write; otherwise a best-effort
+    // meta write runs without delaying the account response.
+    const persisted = await persistIssuedTickets(unique).catch(() => false);
+    if (!persisted) {
+      await addOrderMeta(orderId, META_KEY, JSON.stringify(unique)).catch(() => undefined);
+    } else if (metaTickets.length === 0) {
+      void addOrderMeta(orderId, META_KEY, JSON.stringify(unique)).catch(() => undefined);
+    }
     return unique;
   }
 
