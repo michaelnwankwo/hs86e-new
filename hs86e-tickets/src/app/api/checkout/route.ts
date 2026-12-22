@@ -241,6 +241,15 @@ async function handleCheckout(request: Request, requestId: string) {
   let walletUserId: number | null = null;
   let walletAmountMinor = 0;
 
+  // Resolve the signed-in account once. Guests still check out normally; the
+  // session is only required for wallet payment. When present, the WooCommerce
+  // order is linked to the customer ID and carries the account email so passes
+  // bought in this app always show in the account wallet.
+  const sessionResult = await requireAccountSession();
+  const accountSession = sessionResult.ok ? sessionResult.session : null;
+  const accountUserId = accountSession ? sessionUserId(accountSession) : 0;
+  const accountEmail = accountSession?.user.email.trim().toLowerCase() || undefined;
+
   if (input.gateway === "wallet") {
     if (!walletEnabled() || walletFrozen()) {
       throw new CheckoutError(
@@ -256,18 +265,17 @@ async function handleCheckout(request: Request, requestId: string) {
         `Your wallet balance can only pay for Naira (NGN) events — this event is priced in ${currency}.`,
       );
     }
-    const auth = await requireAccountSession();
-    if (!auth.ok) {
-      throw auth.status === 401
+    if (!sessionResult.ok) {
+      throw sessionResult.status === 401
         ? new CheckoutError(401, "wallet_sign_in_required", "Sign in to pay with your wallet balance.")
         : new CheckoutError(
             503,
             "account_service_unavailable",
             "We couldn't verify your account session. Sign in again or pay with Flutterwave.",
-            auth.error,
+            sessionResult.error,
           );
     }
-    const userId = sessionUserId(auth.session);
+    const userId = sessionUserId(sessionResult.session);
     if (!userId) {
       throw new CheckoutError(401, "wallet_invalid_session", "Your account session is invalid. Sign in again to use your wallet.");
     }
@@ -316,6 +324,8 @@ async function handleCheckout(request: Request, requestId: string) {
       email: input.email,
       phone: input.phone,
       gateway: input.gateway === "wallet" ? "flutterwave" : input.gateway,
+      customerId: accountUserId > 0 ? accountUserId : undefined,
+      accountEmail,
     });
   } catch (error) {
     throw orderFailure(error);

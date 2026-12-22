@@ -199,6 +199,10 @@ export interface CreateWcOrderInput {
   email: string;
   phone: string;
   gateway: "stripe" | "flutterwave";
+  /** Signed-in WordPress/WooCommerce user ID, when the buyer is logged in. */
+  customerId?: number;
+  /** Signed-in account email; keeps account-owned passes linked after minting. */
+  accountEmail?: string;
 }
 
 export async function createPendingOrder(input: CreateWcOrderInput) {
@@ -209,10 +213,18 @@ export async function createPendingOrder(input: CreateWcOrderInput) {
   const [firstName, ...rest] = input.name.trim().split(/\s+/);
   const lastName = rest.join(" ") || firstName;
 
+  const accountEmail = (input.accountEmail || "").trim().toLowerCase();
+  const customerId =
+    input.customerId && Number.isSafeInteger(input.customerId) && input.customerId > 0
+      ? input.customerId
+      : undefined;
   const { data } = await wc.post("/orders", {
     status: "pending",
     // Never post a raw symbol/stale code: WooCommerce rejects unknown currencies.
     currency: normalizeCurrency(input.event.currency, "NGN"),
+    // Link the order to the signed-in account so it is found by customer ID
+    // even if guest-email matching is disabled or the checkout email differs.
+    ...(customerId ? { customer_id: customerId } : {}),
     billing: {
       first_name: firstName,
       last_name: lastName,
@@ -234,8 +246,9 @@ export async function createPendingOrder(input: CreateWcOrderInput) {
       { key: "WooCommerceEventsAttendeeEmail", value: input.email },
       { key: "WooCommerceEventsAttendeeTelephone", value: input.phone },
       { key: "_hs86e_processed_events", value: "[]" },
+      ...(accountEmail ? [{ key: "_hs86e_account_email", value: accountEmail }] : []),
     ],
-    customer_note: `HS86E guest checkout · ${input.gateway}`,
+    customer_note: `${customerId ? "HS86E account checkout" : "HS86E guest checkout"} · ${input.gateway}`,
   });
 
   return {

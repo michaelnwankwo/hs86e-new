@@ -48,7 +48,7 @@ export async function PATCH(request: Request) {
     const state = await getKycState(userId);
     if (!state?.phoneE164) {
       return NextResponse.json(
-        { error: "Verify your phone number first. Use the phone verification form on the Identity & two-factor panel." },
+        { error: "Verify your phone number first. Use the phone verification form on the Security & Identity Protection panel." },
         { status: 409 },
       );
     }

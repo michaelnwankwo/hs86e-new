@@ -63,10 +63,19 @@ function db() {
   return supabaseAdmin();
 }
 
+function normaliseEmail(value: string | null | undefined): string {
+  return (value || "").trim().toLowerCase();
+}
+
 /** Strip fields that must never be persisted verbatim. */
 function toPayload(ticket: IssuedTicket): TicketPayload {
   const { totpSeed: _seed, holder: _holder, ...rest } = ticket;
-  return rest as TicketPayload;
+  return {
+    ...rest,
+    attendeeEmail: normaliseEmail(rest.attendeeEmail) || rest.attendeeEmail,
+    purchaserEmail: rest.purchaserEmail ? normaliseEmail(rest.purchaserEmail) : rest.purchaserEmail,
+    assignedEmail: rest.assignedEmail ? normaliseEmail(rest.assignedEmail) : rest.assignedEmail,
+  } as TicketPayload;
 }
 
 /** Rebuild an IssuedTicket from a row, keeping live columns authoritative. */
@@ -106,8 +115,8 @@ export async function persistIssuedTickets(tickets: IssuedTicket[]): Promise<boo
       order_id: t.orderId,
       order_key: t.orderKey ?? null,
       event_id: t.eventId ?? null,
-      attendee_email: t.attendeeEmail ?? null,
-      assigned_email: t.assignedEmail ?? t.attendeeEmail ?? null,
+      attendee_email: normaliseEmail(t.attendeeEmail) || null,
+      assigned_email: normaliseEmail(t.assignedEmail ?? t.attendeeEmail) || null,
       status: t.status,
       checked_in_at: t.checkedInAt ?? null,
       payload: toPayload(t),
@@ -179,22 +188,47 @@ export async function getIssuedTicketsForEmail(email: string): Promise<IssuedTic
   if (!client) return [];
   const normalised = email.trim().toLowerCase();
   if (!normalised) return [];
-  // Three separate eq filters avoid PostgREST `or` parsing issues with plus
-  // addresses. Purchaser lookup keeps a buyer's older/transferred passes in
-  // their account after a cold start; the payload carries the original email.
-  const [assigned, attendee, purchased] = await Promise.all([
+  // Separate eq filters avoid PostgREST `or` parsing issues with plus
+  // addresses. Matching columns AND payload covers rows written by older
+  // versions, and the purchaser lookup keeps transferred passes in the
+  // buyer's account after a cold start.
+  const queries = [
     client.from("issued_tickets").select("*").eq("assigned_email", normalised),
     client.from("issued_tickets").select("*").eq("attendee_email", normalised),
     client.from("issued_tickets").select("*").eq("payload->>purchaserEmail", normalised),
-  ]);
-  const firstError = assigned.error ?? attendee.error ?? purchased.error;
+    client.from("issued_tickets").select("*").eq("payload->>assignedEmail", normalised),
+    client.from("issued_tickets").select("*").eq("payload->>attendeeEmail", normalised),
+  ];
+  const results = await Promise.all(queries);
+  const firstError = results.find((result) => result.error)?.error ?? null;
   if (firstError) warnOnce("select issued_tickets by email", firstError);
   const found = new Map<string, IssuedTicket>();
-  for (const result of [assigned, attendee, purchased]) {
-    if (result.error || !Array.isArray(result.data)) continue;
-    for (const row of result.data as Row[]) {
+  const collect = (rows: unknown) => {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows as Row[]) {
       if (!row?.ticket_id) continue;
       found.set(row.ticket_id, fromRow(row));
+    }
+  };
+  for (const result of results) {
+    if (result.error) continue;
+    collect(result.data);
+  }
+  // Legacy rows may carry mixed-case emails. Fall back to an exact
+  // case-insensitive match when nothing was found (escaping LIKE wildcards so
+  // an underscore in an address cannot match another customer).
+  if (found.size === 0) {
+    const escaped = normalised.replace(/([\\%_])/g, "\\$1");
+    const legacy = await Promise.all([
+      client.from("issued_tickets").select("*").ilike("assigned_email", escaped),
+      client.from("issued_tickets").select("*").ilike("attendee_email", escaped),
+      client.from("issued_tickets").select("*").ilike("payload->>purchaserEmail", escaped),
+      client.from("issued_tickets").select("*").ilike("payload->>assignedEmail", escaped),
+      client.from("issued_tickets").select("*").ilike("payload->>attendeeEmail", escaped),
+    ]);
+    for (const result of legacy) {
+      if (result.error) continue;
+      collect(result.data);
     }
   }
   return [...found.values()];

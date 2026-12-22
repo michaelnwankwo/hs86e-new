@@ -42,6 +42,8 @@ export function mintPassBatch(input: {
   orderKey: string;
   name: string;
   email: string;
+  /** Account owner when the order was placed while signed in. Defaults to the buyer email. */
+  ownerEmail?: string;
   phone: string;
   eventId: string;
   eventName: string;
@@ -52,6 +54,7 @@ export function mintPassBatch(input: {
 }): IssuedTicket[] {
   const qty = Math.max(1, Math.min(10, input.quantity));
   const email = input.email.trim().toLowerCase();
+  const owner = (input.ownerEmail || email).trim().toLowerCase();
   return annotatePasses(
     Array.from({ length: qty }, (_, index) => {
       const ticketId = mintTicketId(input.orderId, index, input.orderKey);
@@ -73,13 +76,13 @@ export function mintPassBatch(input: {
           orderKey: input.orderKey,
           passIndex: index + 1,
           passTotal: qty,
-          purchaserEmail: email,
-          assignedEmail: email,
+          purchaserEmail: owner,
+          assignedEmail: owner,
           qrToken,
           qrPayload: signTicketPayload(ticketId, qrToken),
           holder: true,
         },
-        email,
+        owner,
       );
     }),
   );
@@ -104,11 +107,20 @@ export async function ensureIssuedTickets(
       [order.billing?.first_name, order.billing?.last_name].filter(Boolean).join(" ") || "Guest";
     const eventName = order.line_items?.[0]?.name || "HS86E Event";
     const email = (order.billing?.email || "").trim().toLowerCase();
+    // Orders placed while signed in carry the account email in meta. Own the
+    // passes by that account even when the attendee/billing email differs.
+    const accountEmail = String(
+      order.meta_data?.find((m) => m.key === "_hs86e_account_email")?.value || "",
+    )
+      .trim()
+      .toLowerCase();
+    const ownerEmail = accountEmail || email;
 
     // Durable row first: on Netlify the local ledger is per-instance, so after
     // a cold start this is the only place the existing passes still exist.
     const metaTickets = parseStored(order.meta_data?.find((m) => m.key === META_KEY)?.value);
     let tickets = await getIssuedTicketsForOrder(orderId).catch(() => []);
+    const fromDurable = tickets.length > 0;
     if (tickets.length === 0) tickets = ticketsForOrder(orderId);
     if (tickets.length === 0) tickets = metaTickets;
 
@@ -122,12 +134,15 @@ export async function ensureIssuedTickets(
     }
 
     if (tickets.length < qty) {
-      tickets = mintPassBatch({
+      // Fill only the missing seats. Existing passes keep their QR token
+      // instead of being rotated when a partial row set is repaired.
+      const generated = mintPassBatch({
         quantity: qty,
         orderId,
         orderKey: order.order_key ?? "",
         name,
         email,
+        ownerEmail,
         phone: order.billing?.phone || "",
         eventId: "",
         eventName,
@@ -136,12 +151,20 @@ export async function ensureIssuedTickets(
         startsAt: "",
         tier: "Regular",
       });
+      const existingIds = new Set(tickets.map((ticket) => ticket.ticketId));
+      tickets = [...tickets, ...generated.filter((ticket) => !existingIds.has(ticket.ticketId))].slice(
+        0,
+        qty,
+      );
     }
 
     const unique = annotatePasses(tickets).slice(0, qty).map((ticket) => ({
       ...ticket,
-      purchaserEmail: ticket.purchaserEmail || email || ticket.attendeeEmail,
-      assignedEmail: ticket.assignedEmail || ticket.attendeeEmail || email,
+      purchaserEmail: ticket.purchaserEmail || ownerEmail || ticket.attendeeEmail,
+      assignedEmail:
+        !fromDurable && accountEmail
+          ? accountEmail
+          : ticket.assignedEmail || ticket.attendeeEmail || ownerEmail,
     }));
     upsertIssuedTickets(unique);
     // Durable mirror is authoritative. Only fall back to the WooCommerce order

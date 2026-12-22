@@ -447,7 +447,7 @@ export function KycSection() {
   if (loading) {
     return (
       <section className="rounded-2xl border border-gold/20 bg-[#111111]/85 p-5 sm:p-6">
-        <p className="text-xs font-semibold uppercase tracking-[.18em] text-gold">Identity &amp; 2FA</p>
+        <p className="text-xs font-semibold uppercase tracking-[.18em] text-gold">Security &amp; Identity Protection</p>
         <div className="mt-3 flex items-center gap-2 text-sm text-ink-muted">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…
         </div>
@@ -476,9 +476,9 @@ export function KycSection() {
         <div className="flex items-start gap-3">
           <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-gold" aria-hidden />
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-lg text-ink">Identity &amp; two-factor</h2>
+            <h2 className="font-display text-lg text-ink">Security &amp; Identity Protection</h2>
             <p className="mt-1 text-sm leading-relaxed text-ink-muted">
-              Verify your ID once to unlock withdrawals. Add 2FA to protect every payout.
+              Protected by 256-bit encryption and multi-factor verification. Complete your identity check to unlock instant payouts.
             </p>
           </div>
         </div>
@@ -488,7 +488,7 @@ export function KycSection() {
           <div className="space-y-3 lg:col-span-7">
             <dl className="divide-y divide-gold/10">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-3">
-                <dt className="text-sm text-ink-muted">ID verification</dt>
+                <dt className="text-sm text-ink-muted">ID Verification</dt>
                 <dd className="flex items-center gap-2">
                   <span
                     className={
@@ -507,13 +507,13 @@ export function KycSection() {
                 </dd>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-3">
-                <dt className="text-sm text-ink-muted">Phone on file</dt>
+                <dt className="text-sm text-ink-muted">Phone Number</dt>
                 <dd className="min-w-0 break-words text-sm text-ink-muted">
                   {state.phoneE164 ?? "Not added"}
                 </dd>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-3">
-                <dt className="text-sm text-ink-muted">Two-factor</dt>
+                <dt className="text-sm text-ink-muted">Two-Factor Authentication</dt>
                 <dd className="flex items-center gap-2 text-sm text-ink-muted">
                   {methodLabel(state.twoFaMethod)}
                   {state.twoFaMethod ? (

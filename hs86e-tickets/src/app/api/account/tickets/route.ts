@@ -62,11 +62,18 @@ export async function GET() {
 
   const found = new Map<string, IssuedTicket>();
   const orderIds = new Set<number>();
+  const orderCounts = new Map<number, number>();
   const durableIds = new Set<string>();
 
   function addTicket(ticket: IssuedTicket | null | undefined) {
     if (!ticket?.ticketId) return;
-    if (!found.has(ticket.ticketId)) found.set(ticket.ticketId, ticket);
+    if (found.has(ticket.ticketId)) return;
+    found.set(ticket.ticketId, ticket);
+    const ticketOrderId = Number(ticket.orderId);
+    if (Number.isSafeInteger(ticketOrderId) && ticketOrderId > 0) {
+      orderIds.add(ticketOrderId);
+      orderCounts.set(ticketOrderId, (orderCounts.get(ticketOrderId) ?? 0) + 1);
+    }
   }
 
   // Durable rows first: on Netlify the local ledger is per-instance, so a cold
@@ -75,8 +82,6 @@ export async function GET() {
     if (!ticket.ticketId) continue;
     durableIds.add(ticket.ticketId);
     addTicket(ticket);
-    const ticketOrderId = Number(ticket.orderId);
-    if (Number.isSafeInteger(ticketOrderId) && ticketOrderId > 0) orderIds.add(ticketOrderId);
   }
 
   for (const ticket of allLedgerTickets()) {
@@ -118,16 +123,21 @@ export async function GET() {
       }
     });
 
-    // Only re-issue orders that the durable ledger has not already covered.
-    const pendingOrders = [...ordersById.values()].filter((order) => !orderIds.has(Number(order.id)));
+    const orderQuantity = (order: WcOrderSummary) =>
+      Math.max(1, (order.line_items ?? []).reduce((sum, item) => sum + Number(item.quantity || 1), 0));
+
+    // Load/re-issue an order when the passes already found are fewer than the
+    // quantity bought. A partial durable row set must never hide extra passes.
+    const pendingOrders = [...ordersById.values()].filter(
+      (order) => (orderCounts.get(Number(order.id)) ?? 0) < orderQuantity(order),
+    );
     let cursor = 0;
     const workerCount = Math.min(4, pendingOrders.length);
     async function worker() {
       while (cursor < pendingOrders.length) {
         const order = pendingOrders[cursor++];
         const id = Number(order.id);
-        if (orderIds.has(id)) continue;
-        orderIds.add(id);
+        if ((orderCounts.get(id) ?? 0) >= orderQuantity(order)) continue;
         try {
           for (const ticket of await ensureIssuedTickets(id, order)) addTicket(ticket);
         } catch (err) {

@@ -31,7 +31,16 @@ export function TicketCard({
 }) {
   const toast = useToast();
   const svgId = `qr-${ticket.ticketId.replace(/[^A-Za-z0-9_-]/g, "")}`;
-  const live = ticket.status === "Not Checked In" || !ticket.status;
+  const statusText = (ticket.status || "").trim();
+  const normalisedStatus = statusText.toLowerCase();
+  const live = !normalisedStatus || normalisedStatus === "not checked in";
+  const displayStatus = live
+    ? "Ready"
+    : normalisedStatus === "checked in"
+      ? "Checked In"
+      : normalisedStatus === "canceled" || normalisedStatus === "cancelled"
+        ? "Canceled"
+        : statusText;
   const passIndex = ticket.passIndex || index || 1;
   const passTotal = ticket.passTotal || total || 1;
   const transferredAway = ticket.holder === false;
@@ -102,7 +111,7 @@ export function TicketCard({
                   : "border border-[#D4AF37]/30 text-[#D4AF37]",
             )}
           >
-            {transferredAway ? "Transferred" : live ? "Ready" : ticket.status}
+            {transferredAway ? "Transferred" : displayStatus}
           </span>
           <button
             type="button"

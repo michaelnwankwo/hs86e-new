@@ -31,13 +31,22 @@ type LoadState =
   | { status: "ready"; tickets: IssuedTicket[] }
   | { status: "error"; message: string; tickets: IssuedTicket[] };
 
+function normaliseStatus(status?: string) {
+  const value = (status || "").trim().toLowerCase();
+  if (!value || value === "not checked in") return "Not Checked In";
+  if (value === "checked in") return "Checked In";
+  if (value === "canceled" || value === "cancelled") return "Canceled";
+  if (value === "unpaid") return "Unpaid";
+  return (status || "").trim();
+}
+
 function statusTone(ticket: IssuedTicket) {
   if (ticket.holder === false) {
     return { label: "Transferred", cls: "border border-gold/30 text-gold" };
   }
-  const live = ticket.status === "Not Checked In" || !ticket.status;
-  if (live) return { label: "Ready", cls: "bg-[#043927] text-[#F8FAFC]" };
-  return { label: ticket.status, cls: "border border-gold/30 text-gold" };
+  const status = normaliseStatus(ticket.status);
+  if (status === "Not Checked In") return { label: "Ready", cls: "bg-[#043927] text-[#F8FAFC]" };
+  return { label: status, cls: "border border-gold/30 text-gold" };
 }
 
 function TicketSkeleton() {
@@ -69,7 +78,7 @@ function AccountTicketCard({
   const [transferOpen, setTransferOpen] = useState(false);
   const svgId = `account-qr-${ticket.ticketId.replace(/[^A-Za-z0-9_-]/g, "")}`;
   const tone = statusTone(ticket);
-  const live = ticket.status === "Not Checked In" || !ticket.status;
+  const live = normaliseStatus(ticket.status) === "Not Checked In";
   const transferredAway = ticket.holder === false;
   const showQr = live && !transferredAway;
   const passIndex = ticket.passIndex || 1;
@@ -274,9 +283,11 @@ export function AccountTicketStack() {
   // Smart initial expansion runs exactly once per mount and is never
   // re-applied afterwards, so manual toggles always win.
   const initializedRef = useRef(false);
+  const lastLoadRef = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async (mode: "initial" | "refresh" = "initial") => {
+    lastLoadRef.current = Date.now();
     if (mode === "refresh") setRefreshing(true);
     try {
       const response = await fetch("/api/account/tickets", {
@@ -315,6 +326,25 @@ export function AccountTicketStack() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  // Returning to an already-mounted page (back/forward cache, app switch, or
+  // another tab after checkout) must not leave the wallet showing only older
+  // tickets. Refresh when the page becomes visible again.
+  useEffect(() => {
+    const refreshIfStale = () => {
+      if (document.visibilityState === "hidden") return;
+      if (Date.now() - lastLoadRef.current < 3000) return;
+      void load("refresh");
+    };
+    window.addEventListener("focus", refreshIfStale);
+    window.addEventListener("pageshow", refreshIfStale);
+    document.addEventListener("visibilitychange", refreshIfStale);
+    return () => {
+      window.removeEventListener("focus", refreshIfStale);
+      window.removeEventListener("pageshow", refreshIfStale);
+      document.removeEventListener("visibilitychange", refreshIfStale);
+    };
   }, [load]);
 
   // Condition A (<3 passes): all QR cards start expanded.
